@@ -148,6 +148,8 @@ export function useTelegramMainButton(options: {
     return () => {
       try {
         mb.offClick(onClick);
+        mb.hideProgress();
+        mb.hide();
       } catch {
         // Ignore
       }

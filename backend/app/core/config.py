@@ -29,7 +29,7 @@ class Settings(BaseSettings):
 
     # Vision OCR / LLM Providers
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     OPENROUTER_API_KEY: str = ""
     OPENROUTER_MODEL: str = "openrouter/free"
     OCR_TIMEOUT_SECONDS: float = 30.0

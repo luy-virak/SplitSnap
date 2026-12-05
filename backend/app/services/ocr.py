@@ -283,9 +283,11 @@ class OCRService:
             try:
                 result = await self._call_gemini(compressed_bytes, mime_type)
             except Exception as exc:
-                if _is_retryable_gemini_error(exc) and self.settings.OPENROUTER_API_KEY:
+                if self.settings.OPENROUTER_API_KEY:
+                    reason = "retryable error" if _is_retryable_gemini_error(exc) else "provider error"
                     logger.warning(
-                        "Gemini OCR failed with retryable error (%s); failing over to OpenRouter (%s).",
+                        "Gemini OCR failed with %s (%s); failing over to OpenRouter (%s).",
+                        reason,
                         exc,
                         self.settings.OPENROUTER_MODEL,
                     )

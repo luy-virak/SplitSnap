@@ -76,3 +76,20 @@ async def test_models_roundtrip_and_relationships(db_session: AsyncSession) -> N
     assert loaded.items[0].claims[0].share_weight == Decimal("1.0000")
     assert loaded.settlements[0].amount_minor == 525
     assert loaded.settlements[0].is_paid is False
+
+
+def test_normalize_async_database_url_for_cloud_providers() -> None:
+    from app.core.database import normalize_async_database_url
+
+    assert (
+        normalize_async_database_url("postgres://u:p@host:5432/db?sslmode=require&pgbouncer=true")
+        == "postgresql+asyncpg://u:p@host:5432/db?ssl=require"
+    )
+    assert (
+        normalize_async_database_url("postgresql://u:p@host:5432/db")
+        == "postgresql+asyncpg://u:p@host:5432/db"
+    )
+    assert (
+        normalize_async_database_url("sqlite+aiosqlite:///:memory:")
+        == "sqlite+aiosqlite:///:memory:"
+    )

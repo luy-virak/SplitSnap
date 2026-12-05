@@ -44,10 +44,14 @@ export function useBillWebSocket(
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
         if (pingTimer !== null) {
           window.clearInterval(pingTimer);
           pingTimer = null;
+        }
+        // Do not infinitely retry on permanent auth or not-found close codes
+        if (evt.code === 4401 || evt.code === 4404) {
+          return;
         }
         if (!closedByCleanup) {
           reconnectTimer = window.setTimeout(connect, 2500);

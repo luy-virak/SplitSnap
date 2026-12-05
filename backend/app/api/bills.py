@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Annotated
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -139,7 +140,11 @@ async def scan_receipt_bill(
 ) -> BillDetailResponse:
     """Upload a receipt photo, run Vision OCR (with SHA-256 cache & failover), and create a draft bill."""
     content_type = (file.content_type or "").lower()
-    if content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
+    if (
+        content_type
+        and content_type != "application/octet-stream"
+        and content_type not in ALLOWED_IMAGE_CONTENT_TYPES
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported image format. Upload JPEG, PNG, or WebP.",
@@ -501,12 +506,19 @@ async def post_bill_summary_to_telegram(
     )
 
     if snapshot.inline_message_id:
-        await bot.edit_message_text(
-            inline_message_id=snapshot.inline_message_id,
-            text=summary_html,
-            parse_mode="HTML",
-            reply_markup=reply_markup,
-        )
+        try:
+            await bot.edit_message_text(
+                inline_message_id=snapshot.inline_message_id,
+                text=summary_html,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Telegram could not update group message: {exc}",
+                ) from exc
         return PostSummaryResponse(
             ok=True,
             mode="inline_edit",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -62,6 +62,14 @@ export function ReviewReceiptView({
 }: ReviewReceiptViewProps) {
   const [merchantDraft, setMerchantDraft] = useState(bill.merchant_name || "");
   const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    setMerchantDraft(bill.merchant_name || "");
+  }, [bill.id, bill.merchant_name]);
+
+  const currencyOptions = CURRENCIES.includes(bill.currency_code)
+    ? CURRENCIES
+    : [bill.currency_code, ...CURRENCIES];
 
   const [itemSheetOpen, setItemSheetOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<BillItem | null>(null);
@@ -130,7 +138,7 @@ export function ReviewReceiptView({
             }}
             className="rounded-chip bg-neutral-tint text-tg-text text-[13px] font-semibold px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-primary"
           >
-            {CURRENCIES.map((code) => (
+            {currencyOptions.map((code) => (
               <option key={code} value={code}>
                 {code}
               </option>

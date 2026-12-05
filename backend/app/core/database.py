@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -16,12 +17,29 @@ class Base(DeclarativeBase):
 
 
 def normalize_async_database_url(database_url: str) -> str:
-    """Ensure standard Render/Heroku/Supabase Postgres URLs use the asyncpg driver."""
-    if database_url.startswith("postgres://"):
-        return database_url.replace("postgres://", "postgresql+asyncpg://", 1)
-    if database_url.startswith("postgresql://"):
-        return database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    return database_url
+    """Ensure standard Render/Heroku/Supabase/Neon Postgres URLs work cleanly with asyncpg."""
+    normalized = database_url
+    if normalized.startswith("postgres://"):
+        normalized = normalized.replace("postgres://", "postgresql+asyncpg://", 1)
+    elif normalized.startswith("postgresql://"):
+        normalized = normalized.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+    if normalized.startswith("postgresql+asyncpg://") and "?" in normalized:
+        parts = urlsplit(normalized)
+        filtered_params: list[tuple[str, str]] = []
+        for key, value in parse_qsl(parts.query, keep_blank_values=True):
+            lower_key = key.lower()
+            if lower_key == "pgbouncer":
+                continue
+            if lower_key == "sslmode":
+                filtered_params.append(("ssl", value))
+                continue
+            filtered_params.append((key, value))
+        normalized = urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, urlencode(filtered_params), parts.fragment)
+        )
+
+    return normalized
 
 
 def create_engine_from_url(database_url: str) -> AsyncEngine:

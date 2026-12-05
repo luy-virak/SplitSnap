@@ -1,0 +1,73 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Native Telegram Theme Bindings with SplitSnap Stitch Light Fallbacks */
+  --ss-canvas: var(--tg-theme-secondary-bg-color, #F4F4F5);
+  --ss-card: var(--tg-theme-bg-color, #FFFFFF);
+  --ss-primary: var(--tg-theme-button-color, #0062A1);
+  --ss-primary-fg: var(--tg-theme-button-text-color, #FFFFFF);
+  --ss-text: var(--tg-theme-text-color, #111827);
+  --ss-hint: var(--tg-theme-hint-color, #6B7280);
+  --ss-divider: var(--tg-theme-section-separator-color, #E5E7EB);
+
+  /* Tints & Semantic Tokens (Light Mode Defaults) */
+  --ss-neutral-tint: #F0F1F2;
+  --ss-primary-tint: #E9F1FF;
+  --ss-primary-text: #00497B;
+  --ss-selected-tint: #EFF6FF;
+
+  --ss-success-tint: #E6F6EC;
+  --ss-success-text: #005320;
+  --ss-amber-tint: #FEF3C7;
+  --ss-amber-text: #92400E;
+}
+
+:root[data-theme="dark"] {
+  --ss-divider: var(--tg-theme-section-separator-color, rgba(255, 255, 255, 0.12));
+  --ss-neutral-tint: rgba(255, 255, 255, 0.08);
+  --ss-primary-tint: rgba(97, 176, 254, 0.16);
+  --ss-primary-text: #8CC8FF;
+  --ss-selected-tint: rgba(97, 176, 254, 0.14);
+
+  --ss-success-tint: rgba(22, 163, 74, 0.18);
+  --ss-success-text: #86EFAC;
+  --ss-amber-tint: rgba(217, 119, 6, 0.22);
+  --ss-amber-text: #FCD34D;
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    background-color: var(--ss-canvas);
+    color: var(--ss-text);
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe bottom padding for sticky CTA dock */
+.safe-bottom {
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+
+@keyframes scanBeam {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(300%);
+  }
+}
+
+.animate-scan-beam {
+  animation: scanBeam 1.8s ease-in-out infinite;
+}

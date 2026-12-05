@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: splitsnap-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: splitsnap-db
+          property: connectionString
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        sync: false
+      - key: MINIAPP_SHORT_NAME
+        value: app
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: MINIAPP_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: openrouter/free
+      - key: DAILY_SCAN_LIMIT
+        value: "5"
+      - key: DEV_BYPASS_AUTH
+        value: "false"
+
+databases:
+  - name: splitsnap-db
+    plan: free
+    databaseName: splitsnap
+    user: splitsnap

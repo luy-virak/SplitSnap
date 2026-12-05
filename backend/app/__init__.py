@@ -1,0 +1,1 @@
+"""SplitSnap backend package."""

@@ -107,6 +107,18 @@ export function shareBillViaTelegramPicker(shareUrl: string, text: string): bool
   }
 }
 
+export function closeMiniApp(): boolean {
+  try {
+    if (isInsideTelegram() && typeof WebApp.close === "function") {
+      WebApp.close();
+      return true;
+    }
+  } catch {
+    // Fallback handled by caller in desktop browser
+  }
+  return false;
+}
+
 export function useTelegramBackButton(visible: boolean, onBack: () => void): void {
   useEffect(() => {
     if (!isInsideTelegram()) return;

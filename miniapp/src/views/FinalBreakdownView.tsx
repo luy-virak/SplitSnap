@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   Download,
+  LogOut,
   QrCode,
   Scale,
 } from "lucide-react";
@@ -22,6 +23,7 @@ interface FinalBreakdownViewProps {
   postingSummary: boolean;
   onMarkPaid: (userTelegramId: number, isPaid: boolean) => Promise<void>;
   onPostSummary: () => Promise<void>;
+  onCompleteAndExit: () => Promise<void>;
   onToast: (text: string, tone?: "default" | "success" | "error") => void;
 }
 
@@ -31,6 +33,7 @@ export function FinalBreakdownView({
   postingSummary,
   onMarkPaid,
   onPostSummary,
+  onCompleteAndExit,
   onToast,
 }: FinalBreakdownViewProps) {
   const [expandedUserId, setExpandedUserId] = useState<number | null>(
@@ -332,10 +335,47 @@ export function FinalBreakdownView({
         </div>
       )}
 
+      {/* Finish & Exit Mini App Card */}
+      <section className="bg-card rounded-card border border-divider p-4 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[14px] font-semibold text-tg-text">
+            {allPaid ? "Everyone has paid!" : "Finished with this bill?"}
+          </p>
+          <p className="text-[12px] text-tg-hint">
+            {allPaid && isHost && bill.status !== "settled"
+              ? "Mark bill settled and return to Telegram chat"
+              : "Close JekLuy and return to your Telegram chat"}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            triggerNotificationHaptic("success");
+            void onCompleteAndExit();
+          }}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-btn text-[13px] font-semibold shrink-0 active:opacity-85 ${
+            allPaid
+              ? "bg-success-tint text-success-text"
+              : "bg-neutral-tint text-tg-text"
+          }`}
+        >
+          <LogOut className="w-4 h-4" />
+          <span>{allPaid ? "Done & Exit" : "Close"}</span>
+        </button>
+      </section>
+
       <StickyActionDock
-        label="Post Breakdown to Group Chat"
+        label={
+          allPaid && bill.status === "settled"
+            ? "All Settled · Close JekLuy"
+            : "Post Breakdown to Group Chat"
+        }
         loading={postingSummary}
-        onClick={() => void onPostSummary()}
+        onClick={() =>
+          allPaid && bill.status === "settled"
+            ? void onCompleteAndExit()
+            : void onPostSummary()
+        }
       />
     </div>
   );

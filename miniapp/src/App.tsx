@@ -6,6 +6,7 @@ import { Toast, type ToastMessage } from "./components/Toast";
 import { useBillWebSocket } from "./hooks/useBillWebSocket";
 import { ApiError, api, getDevUserId, isBrowserDevMode } from "./lib/api";
 import {
+  closeMiniApp,
   getStartParam,
   initTelegramWebApp,
   isInsideTelegram,
@@ -422,6 +423,29 @@ export function App() {
                   handleError(err, "Could not post breakdown (check BOT_TOKEN)");
                 } finally {
                   setPostingSummary(false);
+                }
+              }}
+              onCompleteAndExit={async () => {
+                const isHost = user?.telegram_id === activeBill.host_telegram_id;
+                const allPaid =
+                  activeBill.participants.length > 0 &&
+                  activeBill.participants.every((p) => p.is_paid);
+
+                if (isHost && allPaid && activeBill.status !== "settled") {
+                  try {
+                    const settled = await api.updateBill(activeBill.id, { status: "settled" });
+                    setActiveBill(settled);
+                  } catch {
+                    // Continue closing even if status update fails
+                  }
+                }
+
+                const closed = closeMiniApp();
+                if (!closed) {
+                  setActiveBill(null);
+                  setRoute({ view: "home" });
+                  void refreshHome();
+                  showToast("Bill complete! Returned to Home.", "success");
                 }
               }}
               onToast={showToast}

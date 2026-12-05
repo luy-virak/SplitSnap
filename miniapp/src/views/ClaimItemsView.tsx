@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Check, Minus, Plus, ReceiptText, Users } from "lucide-react";
+import { Check, Minus, Plus, ReceiptText, Share2, Users } from "lucide-react";
 import { AvatarChip } from "../components/AvatarChip";
 import { ReceiptLightboxModal } from "../components/ReceiptLightboxModal";
 import { StickyActionDock } from "../components/StickyActionDock";
@@ -14,6 +14,7 @@ interface ClaimItemsViewProps {
   currentUser: UserPublic | null;
   onClaimItem: (itemId: number, shareWeight?: number | null) => Promise<void>;
   onGoToBreakdown: () => void;
+  onShareBill: () => void;
   onEditReceipt?: () => void;
 }
 
@@ -22,6 +23,7 @@ export function ClaimItemsView({
   currentUser,
   onClaimItem,
   onGoToBreakdown,
+  onShareBill,
   onEditReceipt,
 }: ClaimItemsViewProps) {
   const [filter, setFilter] = useState<FilterTab>("all");
@@ -100,6 +102,18 @@ export function ClaimItemsView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="Share bill to group chat"
+              onClick={() => {
+                triggerHaptic("light");
+                onShareBill();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-primary-tint text-primary-text text-[12px] font-semibold active:opacity-80"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share</span>
+            </button>
             {isHost && onEditReceipt && (
               <button
                 type="button"

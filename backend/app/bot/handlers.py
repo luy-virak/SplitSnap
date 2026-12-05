@@ -49,7 +49,7 @@ async def handle_start(message: Message) -> None:
     base_url = settings.MINIAPP_URL.strip()
 
     welcome_text = (
-        "👋 <b>Welcome to SplitSnap!</b>\n\n"
+        "👋 <b>Welcome to JekLuy!</b>\n\n"
         "Snap a photo of any receipt, let AI extract every dish and fee, "
         "and share it right into your Telegram group chat so everyone can "
         "tap to claim what they ordered.\n\n"
@@ -62,7 +62,7 @@ async def handle_start(message: Message) -> None:
         demo_url = build_miniapp_url(base_url, startapp="demo")
         reply_markup = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🚀 Open SplitSnap", web_app=WebAppInfo(url=open_url))],
+                [InlineKeyboardButton(text="🚀 Open JekLuy", web_app=WebAppInfo(url=open_url))],
                 [InlineKeyboardButton(text="✨ Try Demo Bill", web_app=WebAppInfo(url=demo_url))],
             ]
         )

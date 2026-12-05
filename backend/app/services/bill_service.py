@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.bot.formatters import build_tme_deep_link
+from app.core.config import get_settings
 from app.models.bill import Bill, BillItem, BillSettlement, ItemClaim
 from app.models.user import User
 from app.schemas.api import (
@@ -162,6 +164,13 @@ async def build_bill_detail_response(
         rounding_adjustment_minor=settlement_res.rounding_adjustment_minor,
     )
 
+    settings = get_settings()
+    share_url = (
+        build_tme_deep_link(settings.BOT_USERNAME, settings.MINIAPP_SHORT_NAME, bill.id)
+        if settings.BOT_USERNAME.strip()
+        else None
+    )
+
     presence_list = active_users or []
     return BillDetailResponse(
         id=bill.id,
@@ -178,6 +187,7 @@ async def build_bill_detail_response(
         proportional_tax=bill.proportional_tax,
         status=bill.status,
         inline_message_id=bill.inline_message_id,
+        share_url=share_url,
         created_at=bill.created_at,
         items=items_response,
         participants=participants,

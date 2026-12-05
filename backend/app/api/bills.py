@@ -499,7 +499,7 @@ async def post_bill_summary_to_telegram(
             settings.BOT_USERNAME,
             settings.MINIAPP_SHORT_NAME,
             bill_id,
-            button_text="Open Bill in SplitSnap",
+            button_text="Open Bill in JekLuy",
         )
         if settings.BOT_USERNAME.strip()
         else None

@@ -97,6 +97,7 @@ class BillDetailResponse(BaseModel):
     proportional_tax: bool
     status: BillStatus
     inline_message_id: str | None = None
+    share_url: str | None = None
     created_at: datetime
     items: list[BillItemResponse]
     participants: list[ParticipantSettlementResponse]

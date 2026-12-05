@@ -91,6 +91,22 @@ export function shareBillInline(billId: string): boolean {
   return false;
 }
 
+export function shareBillViaTelegramPicker(shareUrl: string, text: string): boolean {
+  const tgShareLink = `https://t.me/share/url?url=${encodeURIComponent(
+    shareUrl,
+  )}&text=${encodeURIComponent(text)}`;
+  try {
+    if (isInsideTelegram() && typeof WebApp.openTelegramLink === "function") {
+      WebApp.openTelegramLink(tgShareLink);
+      return true;
+    }
+    window.open(tgShareLink, "_blank", "noopener,noreferrer");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function useTelegramBackButton(visible: boolean, onBack: () => void): void {
   useEffect(() => {
     if (!isInsideTelegram()) return;

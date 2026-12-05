@@ -125,7 +125,7 @@ def build_inline_article_for_bill(
 
 def format_settlement_summary_html(detail: BillDetailResponse) -> str:
     """Format the final per-person settlement breakdown for posting back to a group chat."""
-    merchant = escape(detail.merchant_name or "SplitSnap Bill")
+    merchant = escape(detail.merchant_name or "JekLuy Bill")
     total_str = escape(format_minor_amount(detail.grand_total_minor, detail.currency_code))
     status_label = detail.status.value.capitalize()
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Moon, Sun, Wrench } from "lucide-react";
 import { ScanningOverlay } from "./components/ScanningOverlay";
+import { ShareBillSheet } from "./components/ShareBillSheet";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { useBillWebSocket } from "./hooks/useBillWebSocket";
 import { ApiError, api, getDevUserId, isBrowserDevMode } from "./lib/api";
@@ -8,7 +9,6 @@ import {
   getStartParam,
   initTelegramWebApp,
   isInsideTelegram,
-  shareBillInline,
   triggerHaptic,
   triggerNotificationHaptic,
   useTelegramBackButton,
@@ -34,6 +34,7 @@ export function App() {
   const [postingSummary, setPostingSummary] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [devDark, setDevDark] = useState(false);
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
 
   const showToast = useCallback(
     (text: string, tone: ToastMessage["tone"] = "default") => {
@@ -62,7 +63,7 @@ export function App() {
       setUser(me);
       setBills(list);
     } catch (err) {
-      handleError(err, "Could not connect to SplitSnap backend");
+      handleError(err, "Could not connect to JekLuy backend");
     } finally {
       setLoadingBills(false);
     }
@@ -250,12 +251,8 @@ export function App() {
           ? await api.updateBill(activeBill.id, { status: "claiming" })
           : activeBill;
       setActiveBill(updated);
-
-      const shared = shareBillInline(updated.id);
       setRoute({ view: "claim", billId: updated.id });
-      if (!shared) {
-        showToast("Bill is live! Opened Claiming Room", "success");
-      }
+      setShareSheetOpen(true);
     } catch (err) {
       handleError(err, "Failed to share bill");
     } finally {
@@ -270,6 +267,12 @@ export function App() {
       <div className="w-full max-w-[430px] min-h-screen flex flex-col relative">
         <Toast toast={toast} />
         <ScanningOverlay visible={scanning} />
+        <ShareBillSheet
+          open={shareSheetOpen}
+          bill={activeBill}
+          onClose={() => setShareSheetOpen(false)}
+          onToast={showToast}
+        />
 
         {/* Browser Local Dev Banner */}
         {showDevBanner && (
@@ -383,6 +386,7 @@ export function App() {
                 triggerHaptic("light");
                 setRoute({ view: "breakdown", billId: activeBill.id });
               }}
+              onShareBill={() => setShareSheetOpen(true)}
               onEditReceipt={() => setRoute({ view: "review", billId: activeBill.id })}
             />
           ) : route.view === "breakdown" && activeBill ? (

@@ -71,6 +71,7 @@ export interface BillDetail {
   proportional_tax: boolean;
   status: BillStatus;
   inline_message_id: string | null;
+  share_url: string | null;
   created_at: string;
   items: BillItem[];
   participants: ParticipantSettlement[];

@@ -74,7 +74,7 @@ export function HomeView({
       <header className="flex items-center justify-between px-0.5 pb-1">
         <div>
           <h1 className="text-[20px] font-bold leading-[26px] tracking-[-0.3px] text-tg-text">
-            SplitSnap
+            JekLuy
           </h1>
           <p className="text-[13px] text-tg-hint">
             Snap a receipt, split with your group in seconds

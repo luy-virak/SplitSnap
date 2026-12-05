@@ -66,7 +66,7 @@ export function FinalBreakdownView({
     triggerHaptic("light");
     const link = document.createElement("a");
     link.href = hostQrUrl;
-    link.download = `splitsnap-qr-${bill.id}.png`;
+    link.download = `jekluy-qr-${bill.id}.png`;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     document.body.appendChild(link);

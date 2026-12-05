@@ -135,9 +135,10 @@ def _is_retryable_gemini_error(exc: Exception) -> bool:
 class OCRService:
     """Vision OCR service with SHA-256 caching, Gemini primary, and OpenRouter failover."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, max_concurrency: int = 2) -> None:
         self._settings = settings
         self._cache: dict[str, OCRReceiptResult] = {}
+        self._semaphore = asyncio.Semaphore(max_concurrency)
 
     @property
     def settings(self) -> Settings:
@@ -278,23 +279,24 @@ class OCRService:
         if db is not None and user is not None:
             await self._check_and_increment_quota(db, user)
 
-        try:
-            result = await self._call_gemini(compressed_bytes, mime_type)
-        except Exception as exc:
-            if _is_retryable_gemini_error(exc) and self.settings.OPENROUTER_API_KEY:
-                logger.warning(
-                    "Gemini OCR failed with retryable error (%s); failing over to OpenRouter (%s).",
-                    exc,
-                    self.settings.OPENROUTER_MODEL,
-                )
-                try:
-                    result = await self._call_openrouter(compressed_bytes, mime_type)
-                except Exception as fallback_exc:
-                    raise OCRProviderError(
-                        f"Both Gemini and OpenRouter failover failed: {fallback_exc}"
-                    ) from fallback_exc
-            else:
-                raise OCRProviderError(f"Vision OCR extraction failed: {exc}") from exc
+        async with self._semaphore:
+            try:
+                result = await self._call_gemini(compressed_bytes, mime_type)
+            except Exception as exc:
+                if _is_retryable_gemini_error(exc) and self.settings.OPENROUTER_API_KEY:
+                    logger.warning(
+                        "Gemini OCR failed with retryable error (%s); failing over to OpenRouter (%s).",
+                        exc,
+                        self.settings.OPENROUTER_MODEL,
+                    )
+                    try:
+                        result = await self._call_openrouter(compressed_bytes, mime_type)
+                    except Exception as fallback_exc:
+                        raise OCRProviderError(
+                            f"Both Gemini and OpenRouter failover failed: {fallback_exc}"
+                        ) from fallback_exc
+                else:
+                    raise OCRProviderError(f"Vision OCR extraction failed: {exc}") from exc
 
         self._cache[sha256_hex] = result.model_copy(deep=True)
         return result, False

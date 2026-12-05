@@ -36,6 +36,7 @@ from app.services.ocr import (
     OCRProviderError,
     OCRService,
     get_ocr_service,
+    preprocess_receipt_image,
 )
 from app.services.storage import ALLOWED_IMAGE_CONTENT_TYPES, StorageBackend, get_storage
 
@@ -175,10 +176,11 @@ async def scan_receipt_bill(
             detail=str(exc),
         ) from exc
 
+    compressed_bytes, compressed_mime, _ = preprocess_receipt_image(raw_bytes)
     receipt_url = await storage.save_image(
-        raw_bytes,
+        compressed_bytes,
         folder="receipts",
-        content_type=content_type,
+        content_type=compressed_mime,
     )
 
     bill = Bill(

@@ -25,6 +25,6 @@ Start-Process powershell -ArgumentList @(
 
 Write-Host ""
 Write-Host "Next steps for live phone testing:" -ForegroundColor Yellow
-Write-Host "  1. Run: cloudflared tunnel --url http://localhost:5173"
+Write-Host "  1. Run: cloudflared tunnel --url http://127.0.0.1:5173"
 Write-Host "  2. Run bot polling: cd backend; .\.venv\Scripts\python.exe -m app.bot.polling"
 Write-Host "  3. Paste the trycloudflare.com URL into .env (MINIAPP_URL) and @BotFather."

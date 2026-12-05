@@ -51,7 +51,7 @@ cd backend
 
 **Terminal 4:**
 ```powershell
-cloudflared tunnel --url http://localhost:5173
+cloudflared tunnel --url http://127.0.0.1:5173
 ```
 
 Copy the generated HTTPS URL, e.g.:

@@ -6,7 +6,7 @@
 
 ## Try It Live in 10 Seconds
 
-1. Open **`@your_bot_username`** in Telegram and tap **Start** (`/start`).
+1. Open **`@Jekluy_bot`** (or launch **`https://t.me/Jekluy_bot/Jekluy`**) in Telegram and tap **Start** (`/start`).
 2. Tap **Try Demo Bill** (or tap **Try Sample Receipt (Free Demo)** inside the Mini App) — this launches an interactive copy of *"Sora Kitchen & Grill"* ($95.40, 6 dishes, 10% service + 10% tax, with simulated friends Alex, Maya, and Dara) at **\$0 AI cost**.
 3. Tap dishes to claim, split shared plates, adjust multi-quantity steppers, inspect the **Final Breakdown** + Host Payment QR, and tap **Share to Group Chat** to test inline group sharing.
 

@@ -33,6 +33,7 @@ from app.services.ocr import (
     InvalidImageError,
     OCRProviderError,
     get_ocr_service,
+    preprocess_receipt_image,
 )
 from app.services.storage import get_storage
 
@@ -120,10 +121,11 @@ async def handle_private_receipt_photo(message: Message, bot: Bot) -> None:
             )
             return
 
+        compressed_bytes, compressed_mime, _ = preprocess_receipt_image(raw_bytes)
         receipt_url = await storage.save_image(
-            raw_bytes,
+            compressed_bytes,
             folder="receipts",
-            content_type="image/jpeg",
+            content_type=compressed_mime,
         )
 
         bill = Bill(

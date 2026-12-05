@@ -17,7 +17,7 @@ services:
       - key: BOT_USERNAME
         sync: false
       - key: MINIAPP_SHORT_NAME
-        value: app
+        value: Jekluy
       - key: WEBHOOK_SECRET
         generateValue: true
       - key: MINIAPP_URL

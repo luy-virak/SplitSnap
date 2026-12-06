@@ -14,7 +14,7 @@ DEV_BYPASS_AUTH = "false"
 [[d1_databases]]
 binding = "DB"
 database_name = "jekluy-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "72a07388-30d1-419b-901e-e1457b883cf0"
 
 # Free-tier SQLite-backed Durable Object for real-time multiplayer bill rooms
 [[durable_objects.bindings]]

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Moon, Sun, Wrench } from "lucide-react";
+import { PostSummarySheet } from "./components/PostSummarySheet";
 import { ScanningOverlay } from "./components/ScanningOverlay";
 import { ShareBillSheet } from "./components/ShareBillSheet";
 import { Toast, type ToastMessage } from "./components/Toast";
@@ -35,6 +36,7 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [devDark, setDevDark] = useState(false);
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
+  const [summarySheetOpen, setSummarySheetOpen] = useState(false);
 
   const showToast = useCallback(
     (text: string, tone: ToastMessage["tone"] = "default") => {
@@ -254,6 +256,26 @@ export function App() {
           onClose={() => setShareSheetOpen(false)}
           onToast={showToast}
         />
+        <PostSummarySheet
+          open={summarySheetOpen}
+          bill={activeBill}
+          sendingDm={postingSummary}
+          onClose={() => setSummarySheetOpen(false)}
+          onSendBotDm={async () => {
+            if (!activeBill) return;
+            setPostingSummary(true);
+            try {
+              await api.postSummary(activeBill.id);
+              triggerNotificationHaptic("success");
+              showToast("Saved breakdown to your @Jekluy_bot chat!", "success");
+            } catch (err) {
+              handleError(err, "Could not send breakdown to bot chat");
+            } finally {
+              setPostingSummary(false);
+            }
+          }}
+          onToast={showToast}
+        />
 
         {/* Browser Local Dev Banner */}
         {showDevBanner && (
@@ -387,21 +409,22 @@ export function App() {
                 }
               }}
               onPostSummary={async () => {
-                setPostingSummary(true);
-                try {
-                  const res = await api.postSummary(activeBill.id);
-                  triggerNotificationHaptic("success");
-                  showToast(
-                    res.mode === "inline_edit"
-                      ? "Updated group chat card!"
-                      : "Sent breakdown to your Telegram chat!",
-                    "success",
-                  );
-                } catch (err) {
-                  handleError(err, "Could not post breakdown (check BOT_TOKEN)");
-                } finally {
-                  setPostingSummary(false);
+                // If bill was shared via inline bot card, update that live group message directly
+                if (activeBill.inline_message_id) {
+                  setPostingSummary(true);
+                  try {
+                    await api.postSummary(activeBill.id);
+                    triggerNotificationHaptic("success");
+                    showToast("Updated live breakdown card in your group chat!", "success");
+                  } catch (err) {
+                    handleError(err, "Could not update group message");
+                  } finally {
+                    setPostingSummary(false);
+                  }
+                  return;
                 }
+                // Otherwise let the user pick the exact Telegram group chat to send to
+                setSummarySheetOpen(true);
               }}
               onCompleteAndExit={async () => {
                 const isHost = user?.telegram_id === activeBill.host_telegram_id;

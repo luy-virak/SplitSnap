@@ -99,6 +99,114 @@ export async function postBillSummaryToTelegram(env: Env, billId: string) {
   };
 }
 
+export async function notifyHostGuestLockedShare(
+  env: Env,
+  billId: string,
+  guestTelegramId: number,
+): Promise<boolean> {
+  const detail = await buildBillDetail(env, billId);
+  if (!detail || detail.host_telegram_id === guestTelegramId) return false;
+
+  const participant = detail.participants.find((p) => p.user.telegram_id === guestTelegramId);
+  if (!participant) return false;
+
+  const guestName = participant.user.username
+    ? `@${participant.user.username}`
+    : participant.user.first_name || `User ${guestTelegramId}`;
+  const merchant = escapeHtml(detail.merchant_name || "your bill");
+  const guestOwed = escapeHtml(formatMinorAmount(participant.total_minor, detail.currency_code));
+  const claimedStr = escapeHtml(
+    formatMinorAmount(detail.settlement.claimed_total_minor, detail.currency_code),
+  );
+  const totalStr = escapeHtml(formatMinorAmount(detail.grand_total_minor, detail.currency_code));
+  const leftCount =
+    detail.settlement.unclaimed_item_ids.length +
+    detail.settlement.partially_claimed_item_ids.length;
+  const leftNote =
+    leftCount === 0
+      ? "All items claimed!"
+      : `${leftCount} ${leftCount === 1 ? "item" : "items"} left`;
+
+  const text =
+    `🔔 <b>${escapeHtml(guestName)}</b> just locked in their share on <b>${merchant}</b>!\n\n` +
+    `💰 ${escapeHtml(guestName)}'s share: <b>${guestOwed}</b>\n` +
+    `📊 Claimed so far: <b>${claimedStr}</b> of <b>${totalStr}</b> (${leftNote})`;
+
+  const replyMarkup = env.BOT_USERNAME?.trim()
+    ? {
+        inline_keyboard: [
+          [
+            {
+              text: "Open Bill in JekLuy",
+              url: buildTmeDeepLink(env.BOT_USERNAME, env.MINIAPP_SHORT_NAME || "app", billId),
+            },
+          ],
+        ],
+      }
+    : undefined;
+
+  try {
+    await tgApi(env.BOT_TOKEN, "sendMessage", {
+      chat_id: detail.host_telegram_id,
+      text,
+      parse_mode: "HTML",
+      reply_markup: replyMarkup,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function notifyHostGuestMarkedPaid(
+  env: Env,
+  billId: string,
+  guestTelegramId: number,
+): Promise<boolean> {
+  const detail = await buildBillDetail(env, billId);
+  if (!detail || detail.host_telegram_id === guestTelegramId) return false;
+
+  const participant = detail.participants.find((p) => p.user.telegram_id === guestTelegramId);
+  if (!participant) return false;
+
+  const guestName = participant.user.username
+    ? `@${participant.user.username}`
+    : participant.user.first_name || `User ${guestTelegramId}`;
+  const merchant = escapeHtml(detail.merchant_name || "your bill");
+  const paidAmt = escapeHtml(formatMinorAmount(participant.total_minor, detail.currency_code));
+  const allPaid =
+    detail.participants.length > 0 && detail.participants.every((p) => p.is_paid);
+
+  const text =
+    `✅ <b>${escapeHtml(guestName)}</b> marked <b>${paidAmt}</b> as Paid on <b>${merchant}</b>!` +
+    (allPaid ? "\n\n🎉 <b>Everyone on this bill has paid!</b>" : "");
+
+  const replyMarkup = env.BOT_USERNAME?.trim()
+    ? {
+        inline_keyboard: [
+          [
+            {
+              text: "Open Bill in JekLuy",
+              url: buildTmeDeepLink(env.BOT_USERNAME, env.MINIAPP_SHORT_NAME || "app", billId),
+            },
+          ],
+        ],
+      }
+    : undefined;
+
+  try {
+    await tgApi(env.BOT_TOKEN, "sendMessage", {
+      chat_id: detail.host_telegram_id,
+      text,
+      parse_mode: "HTML",
+      reply_markup: replyMarkup,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface TelegramUpdate {
   message?: {
     message_id: number;

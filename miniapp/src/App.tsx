@@ -385,6 +385,18 @@ export function App() {
               }}
               onGoToBreakdown={() => {
                 triggerHaptic("light");
+                if (user && user.telegram_id !== activeBill.host_telegram_id) {
+                  void api
+                    .lockShare(activeBill.id)
+                    .then((res) => {
+                      if (res.notified_host) {
+                        showToast("Share locked in! Host notified on Telegram.", "success");
+                      }
+                    })
+                    .catch(() => {
+                      // Non-blocking notification
+                    });
+                }
                 setRoute({ view: "breakdown", billId: activeBill.id });
               }}
               onShareBill={() => setShareSheetOpen(true)}

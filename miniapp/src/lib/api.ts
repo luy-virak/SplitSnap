@@ -176,6 +176,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  lockShare: (billId: string) =>
+    apiFetch<{ ok: boolean; notified_host: boolean }>(`/api/bills/${billId}/lock-share`, {
+      method: "POST",
+    }),
+
   postSummary: (billId: string) =>
     apiFetch<PostSummaryResponse>(`/api/bills/${billId}/post-summary`, {
       method: "POST",

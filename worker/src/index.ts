@@ -13,7 +13,12 @@ import {
   upsertUser,
 } from "./db";
 import { DailyScanQuotaError, OCRProviderError, extractReceiptWithCache } from "./ocr";
-import { handleTelegramUpdate, postBillSummaryToTelegram } from "./telegramBot";
+import {
+  handleTelegramUpdate,
+  notifyHostGuestLockedShare,
+  notifyHostGuestMarkedPaid,
+  postBillSummaryToTelegram,
+} from "./telegramBot";
 import {
   TelegramAuthError,
   timingSafeEqual,
@@ -513,7 +518,25 @@ app.post("/api/bills/:billId/settlements/mark-paid", async (c) => {
     .run();
 
   const detail = await snapshotAndBroadcast(c, billId);
+  if (isPaid && targetUid === user.telegram_id && user.telegram_id !== bill.host_telegram_id) {
+    c.executionCtx.waitUntil(notifyHostGuestMarkedPaid(c.env, billId, user.telegram_id));
+  }
   return c.json(detail);
+});
+
+app.post("/api/bills/:billId/lock-share", async (c) => {
+  const billId = c.req.param("billId");
+  const user = c.get("user");
+  const bill = await c.env.DB.prepare("SELECT host_telegram_id FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<{ host_telegram_id: number }>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+
+  const shouldNotify = user.telegram_id !== bill.host_telegram_id;
+  if (shouldNotify) {
+    c.executionCtx.waitUntil(notifyHostGuestLockedShare(c.env, billId, user.telegram_id));
+  }
+  return c.json({ ok: true, notified_host: shouldNotify });
 });
 
 app.post("/api/bills/:billId/post-summary", async (c) => {

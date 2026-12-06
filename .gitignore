@@ -14,10 +14,12 @@ venv/
 .coverage
 htmlcov/
 
-# Node / Mini App
+# Node / Mini App / Cloudflare Worker
 node_modules/
 miniapp/dist/
 miniapp/.vite/
+worker/.wrangler/
+.wrangler/
 *.tsbuildinfo
 
 # Environment & Secrets

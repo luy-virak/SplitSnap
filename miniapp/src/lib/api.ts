@@ -1,3 +1,4 @@
+import { compressImageForUpload } from "./image";
 import { getTelegramInitData, isInsideTelegram } from "./telegram";
 import type {
   BillDetail,
@@ -88,17 +89,19 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   getMe: () => apiFetch<UserPublic>("/api/me"),
 
-  uploadPaymentQr: (file: File) => {
+  uploadPaymentQr: async (file: File) => {
+    const compressed = await compressImageForUpload(file, 1024, 0.88);
     const form = new FormData();
-    form.append("file", file);
+    form.append("file", compressed);
     return apiFetch<UserPublic>("/api/me/payment-qr", { method: "POST", body: form });
   },
 
   listBills: () => apiFetch<BillSummary[]>("/api/bills"),
 
-  scanReceipt: (file: File) => {
+  scanReceipt: async (file: File) => {
+    const compressed = await compressImageForUpload(file, 1600, 0.85);
     const form = new FormData();
-    form.append("file", file);
+    form.append("file", compressed);
     return apiFetch<BillDetail>("/api/bills/scan", { method: "POST", body: form });
   },
 

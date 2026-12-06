@@ -1,0 +1,590 @@
+import { buildTmeDeepLink, escapeHtml, formatMinorAmount, generateBillId } from "./formatters";
+import { calculateSettlement } from "./settlement";
+import type { TelegramUserData } from "./telegramAuth";
+import type {
+  BillItemRow,
+  BillRow,
+  BillSettlementRow,
+  Env,
+  ItemClaimRow,
+  OCRReceiptResult,
+  UserPublic,
+  UserRow,
+} from "./types";
+
+const ALLOWED_MIMES: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+};
+
+export function toUserPublic(u: UserRow): UserPublic {
+  return {
+    telegram_id: u.telegram_id,
+    username: u.username,
+    first_name: u.first_name,
+    avatar_url: u.avatar_url,
+    payment_qr_url: u.payment_qr_url,
+  };
+}
+
+export async function upsertUser(db: D1Database, tg: TelegramUserData): Promise<UserRow> {
+  const existing = await db
+    .prepare("SELECT * FROM users WHERE telegram_id = ?")
+    .bind(tg.id)
+    .first<UserRow>();
+
+  if (!existing) {
+    await db
+      .prepare(
+        "INSERT INTO users (telegram_id, username, first_name, avatar_url) VALUES (?, ?, ?, ?)",
+      )
+      .bind(tg.id, tg.username ?? null, tg.first_name || "", tg.photo_url ?? null)
+      .run();
+  } else {
+    await db
+      .prepare(
+        "UPDATE users SET username = ?, first_name = ?, avatar_url = COALESCE(?, avatar_url) WHERE telegram_id = ?",
+      )
+      .bind(
+        tg.username ?? null,
+        tg.first_name || existing.first_name,
+        tg.photo_url ?? null,
+        tg.id,
+      )
+      .run();
+  }
+
+  return (await db
+    .prepare("SELECT * FROM users WHERE telegram_id = ?")
+    .bind(tg.id)
+    .first<UserRow>())!;
+}
+
+export async function saveMedia(
+  env: Env,
+  bytes: Uint8Array,
+  folder: string,
+  contentType: string,
+): Promise<string> {
+  const ext = ALLOWED_MIMES[contentType.toLowerCase()] ?? ".jpg";
+  const key = `${folder}/${crypto.randomUUID().replace(/-/g, "")}${ext}`;
+
+  if (env.MEDIA_BUCKET) {
+    await env.MEDIA_BUCKET.put(key, bytes, {
+      httpMetadata: { contentType },
+    });
+  } else {
+    await env.DB.prepare(
+      "INSERT INTO media_files (key, content_type, data, created_at) VALUES (?, ?, ?, ?)",
+    )
+      .bind(key, contentType, bytes, new Date().toISOString())
+      .run();
+  }
+
+  return `/uploads/${key}`;
+}
+
+export async function getMedia(
+  env: Env,
+  key: string,
+): Promise<{ data: ArrayBuffer | ReadableStream; contentType: string } | null> {
+  if (env.MEDIA_BUCKET) {
+    const obj = await env.MEDIA_BUCKET.get(key);
+    if (!obj) return null;
+    return {
+      data: obj.body,
+      contentType: obj.httpMetadata?.contentType || "image/jpeg",
+    };
+  }
+
+  const row = await env.DB.prepare("SELECT content_type, data FROM media_files WHERE key = ?")
+    .bind(key)
+    .first<{ content_type: string; data: ArrayBuffer | number[] }>();
+
+  if (!row) return null;
+  const buf =
+    row.data instanceof ArrayBuffer
+      ? row.data
+      : new Uint8Array(row.data as number[]).buffer;
+  return { data: buf, contentType: row.content_type };
+}
+
+export async function createBillFromOcr(
+  db: D1Database,
+  hostId: number,
+  ocr: OCRReceiptResult,
+  receiptUrl: string | null,
+): Promise<string> {
+  const billId = generateBillId();
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO bills (
+        id, host_telegram_id, merchant_name, currency_code, receipt_image_url,
+        subtotal_minor, tax_minor, service_charge_minor, discount_minor,
+        grand_total_minor, proportional_tax, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'draft', ?)`,
+    )
+    .bind(
+      billId,
+      hostId,
+      ocr.merchant_name,
+      ocr.currency_code.toUpperCase(),
+      receiptUrl,
+      ocr.subtotal_minor,
+      ocr.tax_minor,
+      ocr.service_charge_minor,
+      ocr.discount_minor,
+      ocr.grand_total_minor,
+      now,
+    )
+    .run();
+
+  if (ocr.items.length > 0) {
+    const stmts = ocr.items.map((item, idx) =>
+      db
+        .prepare(
+          `INSERT INTO bill_items (bill_id, name, quantity, unit_price_minor, total_price_minor, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(billId, item.name, item.quantity, item.unit_price_minor, item.total_price_minor, idx),
+    );
+    await db.batch(stmts);
+  }
+
+  return billId;
+}
+
+const DEMO_FRIENDS = [
+  { telegram_id: 9000000001, username: "alex_demo", first_name: "Alex" },
+  { telegram_id: 9000000002, username: "maya_demo", first_name: "Maya" },
+  { telegram_id: 9000000003, username: "dara_demo", first_name: "Dara" },
+];
+
+const DEMO_ITEMS = [
+  {
+    name: "Wagyu Beef Tataki",
+    quantity: 1,
+    unit_price_minor: 1850,
+    total_price_minor: 1850,
+    claims: [
+      [9000000001, "1"],
+      [9000000002, "1"],
+    ],
+  },
+  {
+    name: "Truffle Edamame",
+    quantity: 1,
+    unit_price_minor: 800,
+    total_price_minor: 800,
+    claims: [
+      [9000000001, "1"],
+      [9000000002, "1"],
+      [9000000003, "1"],
+    ],
+  },
+  {
+    name: "Sapporo Draft Beer",
+    quantity: 3,
+    unit_price_minor: 600,
+    total_price_minor: 1800,
+    claims: [
+      [9000000001, "1"],
+      [9000000003, "1"],
+    ],
+  },
+  {
+    name: "Salmon Sashimi Platter",
+    quantity: 1,
+    unit_price_minor: 1600,
+    total_price_minor: 1600,
+    claims: [[9000000002, "1"]],
+  },
+  {
+    name: "Spicy Tuna Roll",
+    quantity: 2,
+    unit_price_minor: 550,
+    total_price_minor: 1100,
+    claims: [],
+  },
+  {
+    name: "Matcha Tiramisu",
+    quantity: 1,
+    unit_price_minor: 800,
+    total_price_minor: 800,
+    claims: [],
+  },
+] as const;
+
+export async function createDemoBill(db: D1Database, hostId: number): Promise<string> {
+  for (const f of DEMO_FRIENDS) {
+    await db
+      .prepare(
+        "INSERT OR IGNORE INTO users (telegram_id, username, first_name) VALUES (?, ?, ?)",
+      )
+      .bind(f.telegram_id, f.username, f.first_name)
+      .run();
+  }
+
+  const billId = generateBillId();
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO bills (
+        id, host_telegram_id, merchant_name, currency_code,
+        subtotal_minor, tax_minor, service_charge_minor, discount_minor,
+        grand_total_minor, proportional_tax, status, created_at
+      ) VALUES (?, ?, 'Sora Kitchen & Grill', 'USD', 7950, 795, 795, 0, 9540, 1, 'claiming', ?)`,
+    )
+    .bind(billId, hostId, now)
+    .run();
+
+  for (let idx = 0; idx < DEMO_ITEMS.length; idx++) {
+    const spec = DEMO_ITEMS[idx];
+    const insertRes = await db
+      .prepare(
+        `INSERT INTO bill_items (bill_id, name, quantity, unit_price_minor, total_price_minor, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(billId, spec.name, spec.quantity, spec.unit_price_minor, spec.total_price_minor, idx)
+      .run();
+    const itemId = Number(insertRes.meta.last_row_id);
+
+    for (const [uid, weight] of spec.claims) {
+      await db
+        .prepare(
+          `INSERT INTO item_claims (bill_item_id, user_telegram_id, share_weight, created_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(itemId, uid, weight, now)
+        .run();
+    }
+  }
+
+  return billId;
+}
+
+export interface BillDetailPayload {
+  id: string;
+  host_telegram_id: number;
+  host: UserPublic;
+  merchant_name: string | null;
+  currency_code: string;
+  receipt_image_url: string | null;
+  subtotal_minor: number;
+  tax_minor: number;
+  service_charge_minor: number;
+  discount_minor: number;
+  grand_total_minor: number;
+  proportional_tax: boolean;
+  status: BillRow["status"];
+  inline_message_id: string | null;
+  share_url: string | null;
+  created_at: string;
+  items: Array<
+    BillItemRow & {
+      claims: Array<{
+        id: number;
+        bill_item_id: number;
+        user_telegram_id: number;
+        share_weight: string;
+      }>;
+    }
+  >;
+  participants: Array<{
+    user: UserPublic;
+    subtotal_minor: number;
+    tax_minor: number;
+    service_charge_minor: number;
+    discount_minor: number;
+    total_minor: number;
+    rounding_adjustment_minor: number;
+    is_paid: boolean;
+    paid_at: string | null;
+  }>;
+  settlement: Omit<ReturnType<typeof calculateSettlement>, "participants">;
+  math_mismatch_minor: number;
+  active_users: UserPublic[];
+  active_count: number;
+  ocr_from_cache?: boolean | null;
+  ocr_confidence_score?: number | null;
+}
+
+export async function buildBillDetail(
+  env: Env,
+  billId: string,
+  options: {
+    activeUsers?: UserPublic[];
+    ocrFromCache?: boolean | null;
+    ocrConfidenceScore?: number | null;
+  } = {},
+): Promise<BillDetailPayload | null> {
+  const bill = await env.DB.prepare("SELECT * FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<BillRow>();
+  if (!bill) return null;
+
+  const [hostRow, itemsRes, claimsRes, settlementsRes] = await Promise.all([
+    env.DB.prepare("SELECT * FROM users WHERE telegram_id = ?")
+      .bind(bill.host_telegram_id)
+      .first<UserRow>(),
+    env.DB.prepare("SELECT * FROM bill_items WHERE bill_id = ? ORDER BY sort_order ASC, id ASC")
+      .bind(billId)
+      .all<BillItemRow>(),
+    env.DB.prepare(
+      `SELECT ic.* FROM item_claims ic
+       INNER JOIN bill_items bi ON bi.id = ic.bill_item_id
+       WHERE bi.bill_id = ?`,
+    )
+      .bind(billId)
+      .all<ItemClaimRow>(),
+    env.DB.prepare("SELECT * FROM bill_settlements WHERE bill_id = ?")
+      .bind(billId)
+      .all<BillSettlementRow>(),
+  ]);
+
+  const items = itemsRes.results ?? [];
+  const claims = claimsRes.results ?? [];
+  const settlementRows = settlementsRes.results ?? [];
+
+  const claimsByItem = new Map<number, ItemClaimRow[]>();
+  const userIds = new Set<number>([bill.host_telegram_id]);
+  for (const c of claims) {
+    const arr = claimsByItem.get(c.bill_item_id) ?? [];
+    arr.push(c);
+    claimsByItem.set(c.bill_item_id, arr);
+    userIds.add(c.user_telegram_id);
+  }
+  const settlementByUid = new Map<number, BillSettlementRow>();
+  for (const s of settlementRows) {
+    settlementByUid.set(s.user_telegram_id, s);
+    userIds.add(s.user_telegram_id);
+  }
+
+  const usersById = new Map<number, UserPublic>();
+  if (hostRow) usersById.set(hostRow.telegram_id, toUserPublic(hostRow));
+  const missingIds = Array.from(userIds).filter((id) => !usersById.has(id));
+  if (missingIds.length > 0) {
+    const placeholders = missingIds.map(() => "?").join(",");
+    const uRes = await env.DB.prepare(
+      `SELECT * FROM users WHERE telegram_id IN (${placeholders})`,
+    )
+      .bind(...missingIds)
+      .all<UserRow>();
+    for (const u of uRes.results ?? []) {
+      usersById.set(u.telegram_id, toUserPublic(u));
+    }
+  }
+
+  const calc = calculateSettlement({
+    items: items.map((it) => ({
+      ...it,
+      claims: (claimsByItem.get(it.id) ?? []).map((c) => ({
+        user_telegram_id: c.user_telegram_id,
+        share_weight: c.share_weight,
+      })),
+    })),
+    tax_minor: bill.tax_minor,
+    service_charge_minor: bill.service_charge_minor,
+    discount_minor: bill.discount_minor,
+    grand_total_minor: bill.grand_total_minor,
+    proportional_tax: Boolean(bill.proportional_tax),
+  });
+
+  const { participants: rawParticipants, ...summary } = calc;
+
+  const participants = rawParticipants.map((p) => {
+    const user = usersById.get(p.user_telegram_id) ?? {
+      telegram_id: p.user_telegram_id,
+      username: null,
+      first_name: `User ${p.user_telegram_id}`,
+      avatar_url: null,
+      payment_qr_url: null,
+    };
+    const paidRow = settlementByUid.get(p.user_telegram_id);
+    return {
+      user,
+      subtotal_minor: p.subtotal_minor,
+      tax_minor: p.tax_minor,
+      service_charge_minor: p.service_charge_minor,
+      discount_minor: p.discount_minor,
+      total_minor: p.total_minor,
+      rounding_adjustment_minor: p.rounding_adjustment_minor,
+      is_paid: Boolean(paidRow?.is_paid),
+      paid_at: paidRow?.paid_at ?? null,
+    };
+  });
+
+  const activeUsers = options.activeUsers ?? [];
+  const shareUrl = env.BOT_USERNAME?.trim()
+    ? buildTmeDeepLink(env.BOT_USERNAME, env.MINIAPP_SHORT_NAME || "app", bill.id)
+    : null;
+
+  return {
+    id: bill.id,
+    host_telegram_id: bill.host_telegram_id,
+    host: usersById.get(bill.host_telegram_id) ?? {
+      telegram_id: bill.host_telegram_id,
+      username: null,
+      first_name: "Host",
+      avatar_url: null,
+      payment_qr_url: null,
+    },
+    merchant_name: bill.merchant_name,
+    currency_code: bill.currency_code,
+    receipt_image_url: bill.receipt_image_url,
+    subtotal_minor: bill.subtotal_minor,
+    tax_minor: bill.tax_minor,
+    service_charge_minor: bill.service_charge_minor,
+    discount_minor: bill.discount_minor,
+    grand_total_minor: bill.grand_total_minor,
+    proportional_tax: Boolean(bill.proportional_tax),
+    status: bill.status,
+    inline_message_id: bill.inline_message_id,
+    share_url: shareUrl,
+    created_at: bill.created_at,
+    items: items.map((it) => ({
+      ...it,
+      claims: (claimsByItem.get(it.id) ?? []).map((c) => ({
+        id: c.id,
+        bill_item_id: c.bill_item_id,
+        user_telegram_id: c.user_telegram_id,
+        share_weight: c.share_weight,
+      })),
+    })),
+    participants,
+    settlement: summary,
+    math_mismatch_minor: calc.math_mismatch_minor,
+    active_users: activeUsers,
+    active_count: activeUsers.length,
+    ocr_from_cache: options.ocrFromCache ?? null,
+    ocr_confidence_score: options.ocrConfidenceScore ?? null,
+  };
+}
+
+export async function listUserBills(db: D1Database, userId: number, limit = 50) {
+  const res = await db
+    .prepare(
+      `SELECT DISTINCT b.* FROM bills b
+       LEFT JOIN bill_items bi ON bi.bill_id = b.id
+       LEFT JOIN item_claims ic ON ic.bill_item_id = bi.id
+       LEFT JOIN bill_settlements bs ON bs.bill_id = b.id
+       WHERE b.host_telegram_id = ? OR ic.user_telegram_id = ? OR bs.user_telegram_id = ?
+       ORDER BY b.created_at DESC
+       LIMIT ?`,
+    )
+    .bind(userId, userId, userId, limit)
+    .all<BillRow>();
+
+  const bills = res.results ?? [];
+  const summaries = [];
+
+  for (const bill of bills) {
+    const [itemsRes, claimsRes] = await Promise.all([
+      db.prepare("SELECT * FROM bill_items WHERE bill_id = ?").bind(bill.id).all<BillItemRow>(),
+      db
+        .prepare(
+          `SELECT ic.* FROM item_claims ic
+           INNER JOIN bill_items bi ON bi.id = ic.bill_item_id
+           WHERE bi.bill_id = ?`,
+        )
+        .bind(bill.id)
+        .all<ItemClaimRow>(),
+    ]);
+    const claimsByItem = new Map<number, ItemClaimRow[]>();
+    for (const c of claimsRes.results ?? []) {
+      const arr = claimsByItem.get(c.bill_item_id) ?? [];
+      arr.push(c);
+      claimsByItem.set(c.bill_item_id, arr);
+    }
+    const calc = calculateSettlement({
+      items: (itemsRes.results ?? []).map((it) => ({
+        ...it,
+        claims: (claimsByItem.get(it.id) ?? []).map((c) => ({
+          user_telegram_id: c.user_telegram_id,
+          share_weight: c.share_weight,
+        })),
+      })),
+      tax_minor: bill.tax_minor,
+      service_charge_minor: bill.service_charge_minor,
+      discount_minor: bill.discount_minor,
+      grand_total_minor: bill.grand_total_minor,
+      proportional_tax: Boolean(bill.proportional_tax),
+    });
+
+    const denom = calc.computed_grand_total_minor || bill.grand_total_minor;
+    const pct =
+      denom > 0
+        ? Math.min(100, Math.max(0, Math.round((calc.claimed_total_minor * 100) / denom)))
+        : calc.participants.length > 0
+          ? 100
+          : 0;
+
+    summaries.push({
+      id: bill.id,
+      host_telegram_id: bill.host_telegram_id,
+      merchant_name: bill.merchant_name,
+      currency_code: bill.currency_code,
+      grand_total_minor: bill.grand_total_minor,
+      status: bill.status,
+      created_at: bill.created_at,
+      claimed_total_minor: calc.claimed_total_minor,
+      claimed_percentage: pct,
+      participant_count: calc.participants.length,
+      is_host: bill.host_telegram_id === userId,
+    });
+  }
+
+  return summaries;
+}
+
+export function formatSettlementSummaryHtml(detail: BillDetailPayload): string {
+  const merchant = escapeHtml(detail.merchant_name || "JekLuy Bill");
+  const totalStr = escapeHtml(formatMinorAmount(detail.grand_total_minor, detail.currency_code));
+  const statusLabel = detail.status.charAt(0).toUpperCase() + detail.status.slice(1);
+
+  const lines: string[] = [
+    `🧾 <b>${merchant}</b> — <b>${totalStr}</b>`,
+    `Status: <i>${escapeHtml(statusLabel)}</i>`,
+    "",
+  ];
+
+  if (detail.participants.length > 0) {
+    lines.push("<b>Per-Person Breakdown:</b>");
+    for (const part of detail.participants) {
+      const displayName = part.user.username
+        ? `@${part.user.username}`
+        : part.user.first_name || `User ${part.user.telegram_id}`;
+      const owed = formatMinorAmount(part.total_minor, detail.currency_code);
+      const emoji = part.is_paid ? "✅" : "⏳";
+      const state = part.is_paid ? "Paid" : "Pending";
+      lines.push(`${emoji} ${escapeHtml(displayName)}: <b>${escapeHtml(owed)}</b> (${state})`);
+    }
+  } else {
+    lines.push("<i>No items claimed yet.</i>");
+  }
+
+  if (detail.settlement.unclaimed_total_minor > 0) {
+    const unclaimed = formatMinorAmount(
+      detail.settlement.unclaimed_total_minor,
+      detail.currency_code,
+    );
+    lines.push(`\n⚠️ Unclaimed remaining: <b>${escapeHtml(unclaimed)}</b>`);
+  }
+
+  const taxMode = detail.proportional_tax
+    ? "Proportional to each person's subtotal"
+    : "Split evenly";
+  lines.push(`\n📊 Tax/Fees/Discount: <i>${taxMode}</i>`);
+
+  if (detail.settlement.rounding_adjustment_minor > 0) {
+    const adj = formatMinorAmount(detail.settlement.rounding_adjustment_minor, detail.currency_code);
+    lines.push(`⚖️ <i>${escapeHtml(adj)} automatically balanced</i>`);
+  }
+
+  return lines.join("\n");
+}

@@ -1,0 +1,529 @@
+import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import { BillRoom, broadcastBillUpdate, getRoomActiveUsers } from "./billRoom";
+import {
+  buildBillDetail,
+  createBillFromOcr,
+  createDemoBill,
+  getMedia,
+  listUserBills,
+  saveMedia,
+  toUserPublic,
+  upsertUser,
+} from "./db";
+import { DailyScanQuotaError, OCRProviderError, extractReceiptWithCache } from "./ocr";
+import { handleTelegramUpdate, postBillSummaryToTelegram } from "./telegramBot";
+import {
+  TelegramAuthError,
+  timingSafeEqual,
+  verifyTelegramInitData,
+  type TelegramUserData,
+} from "./telegramAuth";
+import type { BillItemRow, BillRow, Env, UserRow } from "./types";
+
+export { BillRoom };
+
+const MAX_RECEIPT_BYTES = 8 * 1024 * 1024; // 8 MB
+const MAX_QR_BYTES = 5 * 1024 * 1024; // 5 MB
+const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+
+interface UploadedBlob {
+  type: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+function isUploadedBlob(val: unknown): val is UploadedBlob {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    "arrayBuffer" in val &&
+    typeof (val as UploadedBlob).arrayBuffer === "function"
+  );
+}
+
+type AppContext = Context<{ Bindings: Env; Variables: { user: UserRow } }>;
+
+const app = new Hono<{ Bindings: Env; Variables: { user: UserRow } }>();
+
+app.use(
+  "*",
+  cors({
+    origin: "*",
+    allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allowHeaders: ["Authorization", "Content-Type", "X-Dev-User-Id", "X-Dev-Username", "X-Dev-First-Name"],
+  }),
+);
+
+// Liveness endpoint
+app.get("/health", (c) => c.json({ status: "ok", runtime: "cloudflare-worker" }));
+
+// Serve uploaded receipts & payment QRs
+app.get("/uploads/*", async (c) => {
+  const key = c.req.path.replace(/^\/uploads\//, "");
+  if (!key || key.includes("..")) return c.text("Invalid key", 400);
+  const media = await getMedia(c.env, key);
+  if (!media) return c.text("Not Found", 404);
+  return new Response(media.data, {
+    headers: {
+      "Content-Type": media.contentType,
+      "Cache-Control": "public, max-age=31536000, immutable",
+    },
+  });
+});
+
+// Telegram Bot Webhook (24/7)
+app.post("/webhook/telegram", async (c) => {
+  const secret = c.req.header("X-Telegram-Bot-Api-Secret-Token") || "";
+  const expected = c.env.WEBHOOK_SECRET || "";
+  if (!expected || !secret || !timingSafeEqual(secret, expected)) {
+    return c.json({ detail: "Invalid Telegram webhook secret token" }, 403);
+  }
+  const update = await c.req.json();
+  c.executionCtx.waitUntil(handleTelegramUpdate(c.env, update));
+  return c.json({ ok: true });
+});
+
+// WebSocket Multiplayer Room Upgrade
+app.get("/ws/bills/:billId", async (c) => {
+  const billId = c.req.param("billId");
+  const initData = c.req.query("initData") || "";
+  const devUserId = c.req.query("devUserId");
+
+  let tgUser: TelegramUserData;
+  if (c.env.DEV_BYPASS_AUTH === "true" && devUserId && /^\d+$/.test(devUserId)) {
+    const id = Number.parseInt(devUserId, 10);
+    tgUser = { id, first_name: `DevUser${id}` };
+  } else {
+    try {
+      tgUser = await verifyTelegramInitData(initData, c.env.BOT_TOKEN);
+    } catch (err) {
+      return c.text(err instanceof Error ? err.message : "Unauthorized", 401);
+    }
+  }
+
+  const user = await upsertUser(c.env.DB, tgUser);
+  const bill = await buildBillDetail(c.env, billId);
+  if (!bill) return c.text("Bill not found", 404);
+
+  const stub = c.env.BILL_ROOM.get(c.env.BILL_ROOM.idFromName(billId));
+  const headers = new Headers(c.req.raw.headers);
+  headers.set("X-User-Json", JSON.stringify(toUserPublic(user)));
+  headers.set("X-Bill-Json", JSON.stringify(bill));
+
+  return stub.fetch(new Request("https://room/connect", { headers }));
+});
+
+// Auth Middleware for /api/*
+async function requireAuth(c: AppContext, next: () => Promise<void>) {
+  const devBypass = c.env.DEV_BYPASS_AUTH === "true";
+  const devIdHeader = c.req.header("X-Dev-User-Id");
+
+  if (devBypass && devIdHeader && /^\d+$/.test(devIdHeader)) {
+    const id = Number.parseInt(devIdHeader, 10);
+    const user = await upsertUser(c.env.DB, {
+      id,
+      username: c.req.header("X-Dev-Username") ?? null,
+      first_name: c.req.header("X-Dev-First-Name") || `DevUser${id}`,
+    });
+    c.set("user", user);
+    return next();
+  }
+
+  const auth = c.req.header("Authorization") || "";
+  const spaceIdx = auth.indexOf(" ");
+  const scheme = spaceIdx > 0 ? auth.slice(0, spaceIdx).toLowerCase() : "";
+  const credentials = spaceIdx > 0 ? auth.slice(spaceIdx + 1).trim() : "";
+
+  if (scheme !== "tma" || !credentials) {
+    return c.json({ detail: "Authorization header must use format: tma <initData>" }, 401);
+  }
+
+  try {
+    const tgUser = await verifyTelegramInitData(credentials, c.env.BOT_TOKEN);
+    const user = await upsertUser(c.env.DB, tgUser);
+    c.set("user", user);
+    return next();
+  } catch (err) {
+    const detail = err instanceof TelegramAuthError ? err.message : "Unauthorized";
+    return c.json({ detail }, 401);
+  }
+}
+
+app.use("/api/*", requireAuth);
+
+// --- User Routes ---
+app.get("/api/me", (c) => c.json(toUserPublic(c.get("user"))));
+
+app.post("/api/me/payment-qr", async (c) => {
+  const user = c.get("user");
+  const form = await c.req.formData();
+  const file: unknown = form.get("file");
+  if (!isUploadedBlob(file)) {
+    return c.json({ detail: "Missing uploaded file" }, 400);
+  }
+  const mime = (file.type || "image/jpeg").toLowerCase();
+  if (mime !== "application/octet-stream" && !ALLOWED_IMAGE_MIMES.has(mime)) {
+    return c.json({ detail: "Unsupported image type. Upload JPEG, PNG, or WebP." }, 400);
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length === 0) return c.json({ detail: "Uploaded file is empty." }, 400);
+  if (bytes.length > MAX_QR_BYTES) {
+    return c.json({ detail: "Payment QR image exceeds 5 MB limit." }, 413);
+  }
+
+  const qrUrl = await saveMedia(
+    c.env,
+    bytes,
+    "payment_qr",
+    mime === "application/octet-stream" ? "image/jpeg" : mime,
+  );
+  await c.env.DB.prepare("UPDATE users SET payment_qr_url = ? WHERE telegram_id = ?")
+    .bind(qrUrl, user.telegram_id)
+    .run();
+
+  const updated = (await c.env.DB.prepare("SELECT * FROM users WHERE telegram_id = ?")
+    .bind(user.telegram_id)
+    .first<UserRow>())!;
+  return c.json(toUserPublic(updated));
+});
+
+// --- Bill Routes ---
+app.get("/api/bills", async (c) => {
+  const user = c.get("user");
+  const summaries = await listUserBills(c.env.DB, user.telegram_id);
+  return c.json(summaries);
+});
+
+app.post("/api/bills/demo", async (c) => {
+  const user = c.get("user");
+  const billId = await createDemoBill(c.env.DB, user.telegram_id);
+  const detail = await buildBillDetail(c.env, billId);
+  return c.json(detail, 201);
+});
+
+app.post("/api/bills/scan", async (c) => {
+  const user = c.get("user");
+  const form = await c.req.formData();
+  const file: unknown = form.get("file");
+  if (!isUploadedBlob(file)) {
+    return c.json({ detail: "Missing uploaded receipt file" }, 400);
+  }
+
+  const mime = (file.type || "image/jpeg").toLowerCase();
+  if (mime !== "application/octet-stream" && !ALLOWED_IMAGE_MIMES.has(mime)) {
+    return c.json({ detail: "Unsupported image format. Upload JPEG, PNG, or WebP." }, 400);
+  }
+  const safeMime = mime === "application/octet-stream" ? "image/jpeg" : mime;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length === 0) return c.json({ detail: "Uploaded receipt image is empty." }, 400);
+  if (bytes.length > MAX_RECEIPT_BYTES) {
+    return c.json({ detail: "Receipt image exceeds 8 MB limit." }, 413);
+  }
+
+  let ocrResult;
+  let fromCache = false;
+  try {
+    const res = await extractReceiptWithCache(c.env, bytes, safeMime, user);
+    ocrResult = res.result;
+    fromCache = res.fromCache;
+  } catch (err) {
+    if (err instanceof DailyScanQuotaError) {
+      return c.json({ detail: err.message }, 429);
+    }
+    if (err instanceof OCRProviderError) {
+      return c.json({ detail: err.message }, 502);
+    }
+    return c.json({ detail: "Vision OCR extraction failed" }, 502);
+  }
+
+  const receiptUrl = await saveMedia(c.env, bytes, "receipts", safeMime);
+  const billId = await createBillFromOcr(c.env.DB, user.telegram_id, ocrResult, receiptUrl);
+  const detail = await buildBillDetail(c.env, billId, {
+    ocrFromCache: fromCache,
+    ocrConfidenceScore: ocrResult.confidence_score,
+  });
+  return c.json(detail, 201);
+});
+
+app.get("/api/bills/:billId", async (c) => {
+  const billId = c.req.param("billId");
+  const activeUsers = await getRoomActiveUsers(c.env, billId);
+  const detail = await buildBillDetail(c.env, billId, { activeUsers });
+  if (!detail) return c.json({ detail: "Bill not found" }, 404);
+  return c.json(detail);
+});
+
+async function snapshotAndBroadcast(c: AppContext, billId: string) {
+  const activeUsers = await getRoomActiveUsers(c.env, billId);
+  const detail = await buildBillDetail(c.env, billId, { activeUsers });
+  if (!detail) return null;
+  c.executionCtx.waitUntil(broadcastBillUpdate(c.env, billId, detail, "bill_update"));
+  return detail;
+}
+
+app.patch("/api/bills/:billId", async (c) => {
+  const billId = c.req.param("billId");
+  const user = c.get("user");
+  const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<BillRow>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+  if (bill.host_telegram_id !== user.telegram_id) {
+    return c.json({ detail: "Only the bill host can modify bill details or items" }, 403);
+  }
+
+  const body = (await c.req.json()) as Record<string, unknown>;
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+
+  const allowMap: Record<string, (v: unknown) => unknown> = {
+    merchant_name: (v) => (v === null ? null : String(v)),
+    currency_code: (v) => String(v).toUpperCase().slice(0, 8),
+    subtotal_minor: (v) => Math.max(0, Math.round(Number(v))),
+    tax_minor: (v) => Math.max(0, Math.round(Number(v))),
+    service_charge_minor: (v) => Math.max(0, Math.round(Number(v))),
+    discount_minor: (v) => Math.max(0, Math.round(Number(v))),
+    grand_total_minor: (v) => Math.max(0, Math.round(Number(v))),
+    proportional_tax: (v) => (v ? 1 : 0),
+    status: (v) => String(v),
+    inline_message_id: (v) => (v === null ? null : String(v)),
+  };
+
+  for (const [k, transform] of Object.entries(allowMap)) {
+    if (k in body && body[k] !== undefined) {
+      sets.push(`${k} = ?`);
+      vals.push(transform(body[k]));
+    }
+  }
+
+  if (sets.length > 0) {
+    vals.push(billId);
+    await c.env.DB.prepare(`UPDATE bills SET ${sets.join(", ")} WHERE id = ?`)
+      .bind(...vals)
+      .run();
+  }
+
+  const detail = await snapshotAndBroadcast(c, billId);
+  return c.json(detail);
+});
+
+app.post("/api/bills/:billId/items", async (c) => {
+  const billId = c.req.param("billId");
+  const user = c.get("user");
+  const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<BillRow>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+  if (bill.host_telegram_id !== user.telegram_id) {
+    return c.json({ detail: "Only the bill host can modify bill details or items" }, 403);
+  }
+
+  const body = (await c.req.json()) as {
+    name?: string;
+    quantity?: number;
+    unit_price_minor?: number;
+    total_price_minor?: number;
+    sort_order?: number;
+  };
+  const name = (body.name || "").trim();
+  if (!name) return c.json({ detail: "Item name is required" }, 400);
+  const quantity = Math.max(1, Math.round(Number(body.quantity ?? 1)));
+  const unitPrice = Math.max(0, Math.round(Number(body.unit_price_minor ?? 0)));
+  const totalPrice =
+    body.total_price_minor !== undefined
+      ? Math.max(0, Math.round(Number(body.total_price_minor)))
+      : unitPrice * quantity;
+
+  const cnt = await c.env.DB.prepare("SELECT COUNT(*) as c FROM bill_items WHERE bill_id = ?")
+    .bind(billId)
+    .first<{ c: number }>();
+  const sortOrder = body.sort_order ?? cnt?.c ?? 0;
+
+  await c.env.DB.prepare(
+    `INSERT INTO bill_items (bill_id, name, quantity, unit_price_minor, total_price_minor, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(billId, name, quantity, unitPrice, totalPrice, sortOrder)
+    .run();
+
+  const detail = await snapshotAndBroadcast(c, billId);
+  return c.json(detail, 201);
+});
+
+app.patch("/api/bills/:billId/items/:itemId", async (c) => {
+  const billId = c.req.param("billId");
+  const itemId = Number.parseInt(c.req.param("itemId"), 10);
+  const user = c.get("user");
+
+  const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<BillRow>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+  if (bill.host_telegram_id !== user.telegram_id) {
+    return c.json({ detail: "Only the bill host can modify bill details or items" }, 403);
+  }
+
+  const item = await c.env.DB.prepare("SELECT * FROM bill_items WHERE id = ? AND bill_id = ?")
+    .bind(itemId, billId)
+    .first<BillItemRow>();
+  if (!item) return c.json({ detail: "Bill item not found" }, 404);
+
+  const body = (await c.req.json()) as Partial<BillItemRow>;
+  const nextName = body.name !== undefined ? String(body.name).trim() : item.name;
+  const nextQty =
+    body.quantity !== undefined ? Math.max(1, Math.round(Number(body.quantity))) : item.quantity;
+  const nextUnit =
+    body.unit_price_minor !== undefined
+      ? Math.max(0, Math.round(Number(body.unit_price_minor)))
+      : item.unit_price_minor;
+  const nextTotal =
+    body.total_price_minor !== undefined
+      ? Math.max(0, Math.round(Number(body.total_price_minor)))
+      : body.quantity !== undefined || body.unit_price_minor !== undefined
+        ? nextUnit * nextQty
+        : item.total_price_minor;
+  const nextSort = body.sort_order !== undefined ? Number(body.sort_order) : item.sort_order;
+
+  await c.env.DB.prepare(
+    `UPDATE bill_items
+     SET name = ?, quantity = ?, unit_price_minor = ?, total_price_minor = ?, sort_order = ?
+     WHERE id = ?`,
+  )
+    .bind(nextName, nextQty, nextUnit, nextTotal, nextSort, itemId)
+    .run();
+
+  const detail = await snapshotAndBroadcast(c, billId);
+  return c.json(detail);
+});
+
+app.delete("/api/bills/:billId/items/:itemId", async (c) => {
+  const billId = c.req.param("billId");
+  const itemId = Number.parseInt(c.req.param("itemId"), 10);
+  const user = c.get("user");
+
+  const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<BillRow>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+  if (bill.host_telegram_id !== user.telegram_id) {
+    return c.json({ detail: "Only the bill host can modify bill details or items" }, 403);
+  }
+
+  const res = await c.env.DB.prepare("DELETE FROM bill_items WHERE id = ? AND bill_id = ?")
+    .bind(itemId, billId)
+    .run();
+  if ((res.meta.changes ?? 0) === 0) {
+    return c.json({ detail: "Bill item not found" }, 404);
+  }
+
+  const detail = await snapshotAndBroadcast(c, billId);
+  return c.json(detail);
+});
+
+app.post("/api/bills/:billId/items/:itemId/claim", async (c) => {
+  const billId = c.req.param("billId");
+  const itemId = Number.parseInt(c.req.param("itemId"), 10);
+  const user = c.get("user");
+
+  const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<BillRow>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+  if (bill.status === "settled") {
+    return c.json({ detail: "Cannot modify claims on a settled bill" }, 409);
+  }
+
+  const item = await c.env.DB.prepare("SELECT id FROM bill_items WHERE id = ? AND bill_id = ?")
+    .bind(itemId, billId)
+    .first();
+  if (!item) return c.json({ detail: "Bill item not found" }, 404);
+
+  const body = (await c.req.json().catch(() => ({}))) as { share_weight?: string | number | null };
+  const existing = await c.env.DB.prepare(
+    "SELECT id FROM item_claims WHERE bill_item_id = ? AND user_telegram_id = ?",
+  )
+    .bind(itemId, user.telegram_id)
+    .first<{ id: number }>();
+
+  const sw = body.share_weight;
+  if (sw === undefined || sw === null) {
+    if (existing) {
+      await c.env.DB.prepare("DELETE FROM item_claims WHERE id = ?").bind(existing.id).run();
+    } else {
+      await c.env.DB.prepare(
+        "INSERT INTO item_claims (bill_item_id, user_telegram_id, share_weight, created_at) VALUES (?, ?, '1', ?)",
+      )
+        .bind(itemId, user.telegram_id, new Date().toISOString())
+        .run();
+    }
+  } else if (Number(sw) <= 0) {
+    if (existing) {
+      await c.env.DB.prepare("DELETE FROM item_claims WHERE id = ?").bind(existing.id).run();
+    }
+  } else {
+    const weightStr = String(sw);
+    if (existing) {
+      await c.env.DB.prepare("UPDATE item_claims SET share_weight = ? WHERE id = ?")
+        .bind(weightStr, existing.id)
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        "INSERT INTO item_claims (bill_item_id, user_telegram_id, share_weight, created_at) VALUES (?, ?, ?, ?)",
+      )
+        .bind(itemId, user.telegram_id, weightStr, new Date().toISOString())
+        .run();
+    }
+  }
+
+  const detail = await snapshotAndBroadcast(c, billId);
+  return c.json(detail);
+});
+
+app.post("/api/bills/:billId/settlements/mark-paid", async (c) => {
+  const billId = c.req.param("billId");
+  const user = c.get("user");
+  const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<BillRow>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+
+  const body = (await c.req.json()) as { user_telegram_id?: number | null; is_paid?: boolean };
+  const targetUid = body.user_telegram_id || user.telegram_id;
+  const isPaid = body.is_paid ?? true;
+
+  if (targetUid !== user.telegram_id && bill.host_telegram_id !== user.telegram_id) {
+    return c.json({ detail: "Only the host can mark another participant's share as paid" }, 403);
+  }
+
+  const currentDetail = await buildBillDetail(c.env, billId);
+  const participant = currentDetail?.participants.find((p) => p.user.telegram_id === targetUid);
+  if (!participant) {
+    return c.json({ detail: "Participant has no claimed items on this bill" }, 404);
+  }
+
+  const paidAt = isPaid ? new Date().toISOString() : null;
+  await c.env.DB.prepare(
+    `INSERT INTO bill_settlements (bill_id, user_telegram_id, amount_minor, is_paid, paid_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(bill_id, user_telegram_id)
+     DO UPDATE SET amount_minor = excluded.amount_minor, is_paid = excluded.is_paid, paid_at = excluded.paid_at`,
+  )
+    .bind(billId, targetUid, participant.total_minor, isPaid ? 1 : 0, paidAt)
+    .run();
+
+  const detail = await snapshotAndBroadcast(c, billId);
+  return c.json(detail);
+});
+
+app.post("/api/bills/:billId/post-summary", async (c) => {
+  const billId = c.req.param("billId");
+  try {
+    const res = await postBillSummaryToTelegram(c.env, billId);
+    if (!res) return c.json({ detail: "Bill not found" }, 404);
+    return c.json(res);
+  } catch (err) {
+    return c.json({ detail: `Telegram summary error: ${String(err)}` }, 502);
+  }
+});
+
+export default app;

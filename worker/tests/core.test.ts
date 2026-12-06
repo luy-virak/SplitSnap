@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import { calculateSettlement } from "../src/settlement";
+import { TelegramAuthError, verifyTelegramInitData } from "../src/telegramAuth";
+
+async function signInitData(
+  botToken: string,
+  user: Record<string, unknown>,
+  authDate: number,
+): Promise<string> {
+  const params = new URLSearchParams({
+    auth_date: String(authDate),
+    query_id: "AAHdF6IQAAAAAN0XohDhrOrc",
+    user: JSON.stringify(user),
+  });
+  const entries = Array.from(params.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const checkStr = entries.map(([k, v]) => `${k}=${v}`).join("\n");
+  const enc = new TextEncoder();
+
+  const webAppKey = await crypto.subtle.importKey(
+    "raw",
+    enc.encode("WebAppData"),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const secretBytes = await crypto.subtle.sign("HMAC", webAppKey, enc.encode(botToken));
+  const secretKey = await crypto.subtle.importKey(
+    "raw",
+    secretBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sigBuf = await crypto.subtle.sign("HMAC", secretKey, enc.encode(checkStr));
+  const hex = Array.from(new Uint8Array(sigBuf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  params.set("hash", hex);
+  return params.toString();
+}
+
+describe("Cloudflare Worker Telegram initData Auth", () => {
+  const TOKEN = "123456:TEST_BOT_TOKEN_WORKER";
+
+  it("verifies a validly signed initData payload", async () => {
+    const now = 1_750_000_000;
+    const initData = await signInitData(
+      TOKEN,
+      { id: 1001, first_name: "Virak", username: "luyvirak" },
+      now - 30,
+    );
+    const user = await verifyTelegramInitData(initData, TOKEN, { now });
+    expect(user.id).toBe(1001);
+    expect(user.username).toBe("luyvirak");
+  });
+
+  it("rejects tampered and expired initData payloads", async () => {
+    const now = 1_750_000_000;
+    const initData = await signInitData(TOKEN, { id: 1001, first_name: "Virak" }, now - 30);
+    await expect(
+      verifyTelegramInitData(initData.replace("1001", "9999"), TOKEN, { now }),
+    ).rejects.toThrow(TelegramAuthError);
+
+    const expired = await signInitData(TOKEN, { id: 1001, first_name: "Virak" }, now - 90_000);
+    await expect(verifyTelegramInitData(expired, TOKEN, { now })).rejects.toThrow(/Expired/);
+  });
+});
+
+describe("Cloudflare Worker Exact Settlement Engine", () => {
+  it("splits $10.00 3 ways with Largest Remainder Method", () => {
+    const res = calculateSettlement({
+      items: [
+        {
+          id: 1,
+          name: "Shared Nachos",
+          quantity: 1,
+          unit_price_minor: 1000,
+          total_price_minor: 1000,
+          claims: [
+            { user_telegram_id: 101, share_weight: "1" },
+            { user_telegram_id: 102, share_weight: "1" },
+            { user_telegram_id: 103, share_weight: "1" },
+          ],
+        },
+      ],
+      tax_minor: 0,
+      service_charge_minor: 0,
+      discount_minor: 0,
+      grand_total_minor: 1000,
+      proportional_tax: true,
+    });
+
+    expect(res.has_math_mismatch).toBe(false);
+    expect(res.rounding_adjustment_minor).toBe(1);
+    expect(res.participants.map((p) => p.total_minor)).toEqual([334, 333, 333]);
+  });
+
+  it("handles multi-quantity partial claims, proportional tax/discount, and math mismatch", () => {
+    const res = calculateSettlement({
+      items: [
+        {
+          id: 1,
+          name: "Craft Beer",
+          quantity: 2,
+          unit_price_minor: 1000,
+          total_price_minor: 2000,
+          claims: [{ user_telegram_id: 1, share_weight: "1" }],
+        },
+      ],
+      tax_minor: 200,
+      service_charge_minor: 0,
+      discount_minor: 0,
+      grand_total_minor: 2500, // +300 mismatch
+      proportional_tax: true,
+    });
+
+    expect(res.partially_claimed_item_ids).toEqual([1]);
+    expect(res.claimed_total_minor).toBe(1100);
+    expect(res.unclaimed_total_minor).toBe(1100);
+    expect(res.math_mismatch_minor).toBe(300);
+    expect(res.has_math_mismatch).toBe(true);
+  });
+});

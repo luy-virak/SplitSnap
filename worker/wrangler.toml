@@ -1,0 +1,31 @@
+name = "jekluy-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-29"
+
+[vars]
+BOT_USERNAME = "Jekluy_bot"
+MINIAPP_SHORT_NAME = "Jekluy"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+OPENROUTER_MODEL = "openrouter/free"
+DAILY_SCAN_LIMIT = "5"
+DEV_BYPASS_AUTH = "false"
+
+# Replace database_id after running: npx wrangler d1 create jekluy-db
+[[d1_databases]]
+binding = "DB"
+database_name = "jekluy-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Free-tier SQLite-backed Durable Object for real-time multiplayer bill rooms
+[[durable_objects.bindings]]
+name = "BILL_ROOM"
+class_name = "BillRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BillRoom"]
+
+# Optional: uncomment if you enable Cloudflare R2 (10 GB free)
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "jekluy-media"

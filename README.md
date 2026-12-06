@@ -1,8 +1,16 @@
 # JekLuy — AI Receipt Scanner & Multiplayer Group Bill Splitter
 
-> **Core Tech Stack:** React 18 · TypeScript · Vite · Tailwind CSS · Telegram Mini App SDK (`@twa-dev/sdk`) · Cloudflare Pages · Cloudflare Workers (Hono) · Cloudflare Durable Objects (WebSockets) · Cloudflare D1 (SQLite + Cron) · Google Gemini Vision (`gemini-3.5-flash-lite`) · OpenRouter Failover · Python 3.12 / FastAPI / SQLAlchemy 2.0 / `aiogram 3`
-
 **JekLuy** is a 24/7 Telegram Bot + Telegram Mini App that turns any restaurant or grocery receipt into an interactive, real-time multiplayer bill-splitting room right inside Telegram — powered by Vision OCR with automatic free-tier failover and exact integer minor-unit math.
+
+### Core Tech Stack
+
+| Layer | Technologies |
+|---|---|
+| **Frontend (Telegram Mini App)** | ![React](https://img.shields.io/badge/React_18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white) ![Vite](https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white) ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white) ![Telegram](https://img.shields.io/badge/Telegram_Mini_App-26A5E4?style=for-the-badge&logo=telegram&logoColor=white) |
+| **Backend & 24/7 Edge Hosting** | ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare_Workers-F38020?style=for-the-badge&logo=cloudflareworkers&logoColor=white) ![Cloudflare Pages](https://img.shields.io/badge/Cloudflare_Pages-F38020?style=for-the-badge&logo=cloudflarepages&logoColor=white) ![Hono](https://img.shields.io/badge/Hono-E36002?style=for-the-badge&logo=hono&logoColor=white) ![Durable Objects](https://img.shields.io/badge/Durable_Objects_(WSS)-F38020?style=for-the-badge&logo=cloudflare&logoColor=white) |
+| **Database & Storage** | ![Cloudflare D1](https://img.shields.io/badge/Cloudflare_D1_(SQLite)-003B57?style=for-the-badge&logo=sqlite&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white) |
+| **AI & Vision OCR** | ![Google Gemini](https://img.shields.io/badge/Google_Gemini_3.5_Flash-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white) ![OpenRouter](https://img.shields.io/badge/OpenRouter_Failover-111827?style=for-the-badge&logo=openai&logoColor=white) |
+| **Reference Python Backend & Testing** | ![Python](https://img.shields.io/badge/Python_3.12-3776AB?style=for-the-badge&logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white) ![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy_2.0-D71F00?style=for-the-badge&logo=sqlalchemy&logoColor=white) ![Vitest](https://img.shields.io/badge/Vitest-6E9F18?style=for-the-badge&logo=vitest&logoColor=white) ![Pytest](https://img.shields.io/badge/Pytest-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white) |
 
 ---
 

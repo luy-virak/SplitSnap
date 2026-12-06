@@ -29,7 +29,6 @@ export function App() {
   const [loadingBills, setLoadingBills] = useState(true);
   const [loadingBillDetail, setLoadingBillDetail] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [creatingDemo, setCreatingDemo] = useState(false);
   const [uploadingQr, setUploadingQr] = useState(false);
   const [savingBill, setSavingBill] = useState(false);
   const [postingSummary, setPostingSummary] = useState(false);
@@ -111,16 +110,12 @@ export function App() {
       }
 
       if (startParam === "demo") {
-        setCreatingDemo(true);
         try {
           const demo = await api.createDemoBill();
           setActiveBill(demo);
           setRoute({ view: "claim", billId: demo.id });
-          showToast("Loaded Sora Kitchen & Grill sample receipt", "success");
         } catch (err) {
           handleError(err, "Could not create demo bill");
-        } finally {
-          setCreatingDemo(false);
         }
       } else if (startParam && startParam.startsWith("bill_")) {
         const billId = startParam.slice("bill_".length);
@@ -196,21 +191,6 @@ export function App() {
       handleError(err, "Receipt scan failed");
     } finally {
       setScanning(false);
-    }
-  };
-
-  const handleStartDemo = async () => {
-    setCreatingDemo(true);
-    try {
-      const demo = await api.createDemoBill();
-      setActiveBill(demo);
-      setRoute({ view: "claim", billId: demo.id });
-      triggerNotificationHaptic("success");
-      showToast("Sample receipt ready — tap any dish!", "success");
-    } catch (err) {
-      handleError(err, "Failed to create demo bill");
-    } finally {
-      setCreatingDemo(false);
     }
   };
 
@@ -325,10 +305,8 @@ export function App() {
               user={user}
               bills={bills}
               loadingBills={loadingBills}
-              creatingDemo={creatingDemo}
               uploadingQr={uploadingQr}
               onScanFile={handleScanFile}
-              onStartDemo={handleStartDemo}
               onUploadQr={handleUploadQr}
               onOpenBill={(summary) => void openBillById(summary.id)}
             />

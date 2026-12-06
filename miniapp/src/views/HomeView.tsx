@@ -16,10 +16,8 @@ interface HomeViewProps {
   user: UserPublic | null;
   bills: BillSummary[];
   loadingBills: boolean;
-  creatingDemo: boolean;
   uploadingQr: boolean;
   onScanFile: (file: File) => void;
-  onStartDemo: () => void;
   onUploadQr: (file: File) => void;
   onOpenBill: (bill: BillSummary) => void;
 }
@@ -37,10 +35,8 @@ export function HomeView({
   user,
   bills,
   loadingBills,
-  creatingDemo,
   uploadingQr,
   onScanFile,
-  onStartDemo,
   onUploadQr,
   onOpenBill,
 }: HomeViewProps) {
@@ -113,21 +109,6 @@ export function HomeView({
           </span>
           <span className="text-[13px] text-tg-hint mt-0.5">
             Extracts dishes, quantities, tax &amp; service automatically
-          </span>
-        </button>
-
-        <button
-          type="button"
-          disabled={creatingDemo}
-          onClick={() => {
-            triggerHaptic("light");
-            onStartDemo();
-          }}
-          className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-btn bg-neutral-tint text-tg-text font-semibold text-[14px] transition-opacity duration-150 active:opacity-80 disabled:opacity-50"
-        >
-          <Sparkles className="w-4 h-4 text-primary" />
-          <span>
-            {creatingDemo ? "Creating Sample Bill..." : "Try Sample Receipt (Free Demo)"}
           </span>
         </button>
       </section>
@@ -221,7 +202,7 @@ export function HomeView({
             </div>
             <p className="text-[14px] font-medium text-tg-text">No bills yet</p>
             <p className="text-[12px] text-tg-hint mt-0.5">
-              Scan a receipt or try the free sample receipt above.
+              Snap or upload a receipt above to split your first bill.
             </p>
           </div>
         ) : (

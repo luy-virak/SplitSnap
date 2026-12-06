@@ -25,6 +25,10 @@ class_name = "BillRoom"
 tag = "v1"
 new_sqlite_classes = ["BillRoom"]
 
+# Nightly cleanup: auto-delete bills, receipt photos, and OCR cache older than 30 days
+[triggers]
+crons = ["0 3 * * *"]
+
 # Optional: uncomment if you enable Cloudflare R2 (10 GB free)
 # [[r2_buckets]]
 # binding = "MEDIA_BUCKET"

@@ -134,7 +134,6 @@ export async function handleTelegramUpdate(env: Env, update: TelegramUpdate): Pr
       ? {
           inline_keyboard: [
             [{ text: "🚀 Open JekLuy", web_app: { url: buildMiniappUrl(baseUrl) } }],
-            [{ text: "✨ Try Demo Bill", web_app: { url: buildMiniappUrl(baseUrl, "demo") } }],
           ],
         }
       : undefined;

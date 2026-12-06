@@ -7,6 +7,7 @@ import {
   createDemoBill,
   getMedia,
   listUserBills,
+  purgeExpiredData,
   saveMedia,
   toUserPublic,
   upsertUser,
@@ -526,4 +527,9 @@ app.post("/api/bills/:billId/post-summary", async (c) => {
   }
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(purgeExpiredData(env, 30));
+  },
+};

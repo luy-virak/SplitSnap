@@ -59,11 +59,9 @@ async def handle_start(message: Message) -> None:
     reply_markup: InlineKeyboardMarkup | None = None
     if base_url:
         open_url = build_miniapp_url(base_url)
-        demo_url = build_miniapp_url(base_url, startapp="demo")
         reply_markup = InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="🚀 Open JekLuy", web_app=WebAppInfo(url=open_url))],
-                [InlineKeyboardButton(text="✨ Try Demo Bill", web_app=WebAppInfo(url=demo_url))],
             ]
         )
 

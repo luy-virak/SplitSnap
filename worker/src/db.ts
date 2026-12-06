@@ -467,17 +467,19 @@ export async function buildBillDetail(
 }
 
 export async function listUserBills(db: D1Database, userId: number, limit = 50) {
+  const cutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const res = await db
     .prepare(
       `SELECT DISTINCT b.* FROM bills b
        LEFT JOIN bill_items bi ON bi.bill_id = b.id
        LEFT JOIN item_claims ic ON ic.bill_item_id = bi.id
        LEFT JOIN bill_settlements bs ON bs.bill_id = b.id
-       WHERE b.host_telegram_id = ? OR ic.user_telegram_id = ? OR bs.user_telegram_id = ?
+       WHERE (b.host_telegram_id = ? OR ic.user_telegram_id = ? OR bs.user_telegram_id = ?)
+         AND b.created_at >= ?
        ORDER BY b.created_at DESC
        LIMIT ?`,
     )
-    .bind(userId, userId, userId, limit)
+    .bind(userId, userId, userId, cutoffIso, limit)
     .all<BillRow>();
 
   const bills = res.results ?? [];
@@ -540,6 +542,31 @@ export async function listUserBills(db: D1Database, userId: number, limit = 50) 
   }
 
   return summaries;
+}
+
+export async function purgeExpiredData(env: Env, retentionDays = 30): Promise<void> {
+  const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM item_claims WHERE bill_item_id IN (
+         SELECT bi.id FROM bill_items bi
+         INNER JOIN bills b ON b.id = bi.bill_id
+         WHERE b.created_at < ?
+       )`,
+    ).bind(cutoffIso),
+    env.DB.prepare(
+      `DELETE FROM bill_items WHERE bill_id IN (SELECT id FROM bills WHERE created_at < ?)`,
+    ).bind(cutoffIso),
+    env.DB.prepare(
+      `DELETE FROM bill_settlements WHERE bill_id IN (SELECT id FROM bills WHERE created_at < ?)`,
+    ).bind(cutoffIso),
+    env.DB.prepare("DELETE FROM bills WHERE created_at < ?").bind(cutoffIso),
+    env.DB.prepare(
+      "DELETE FROM media_files WHERE key LIKE 'receipts/%' AND created_at < ?",
+    ).bind(cutoffIso),
+    env.DB.prepare("DELETE FROM ocr_cache WHERE created_at < ?").bind(cutoffIso),
+  ]);
 }
 
 export function formatSettlementSummaryHtml(detail: BillDetailPayload): string {

@@ -430,7 +430,7 @@ export async function extractReceiptWithCache(
   }
 
   const today = new Date().toISOString().slice(0, 10);
-  const limit = Number.parseInt(env.DAILY_SCAN_LIMIT || "5", 10) || 5;
+  const limit = Number.parseInt(env.DAILY_SCAN_LIMIT || "10", 10) || 10;
   const currentCount = user.last_scan_date === today ? user.daily_scan_count : 0;
 
   if (currentCount >= limit) {

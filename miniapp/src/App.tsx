@@ -189,6 +189,12 @@ export function App() {
         detail.ocr_from_cache ? "Loaded cached receipt ($0 AI cost)" : "Receipt scanned!",
         "success",
       );
+      void api
+        .getMe()
+        .then(setUser)
+        .catch(() => {
+          // Non-blocking quota refresh
+        });
     } catch (err) {
       handleError(err, "Receipt scan failed");
     } finally {

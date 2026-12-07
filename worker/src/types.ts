@@ -37,6 +37,8 @@ export interface UserPublic {
   first_name: string;
   avatar_url: string | null;
   payment_qr_url: string | null;
+  daily_scan_count?: number;
+  daily_scan_limit?: number;
 }
 
 export interface BillRow {

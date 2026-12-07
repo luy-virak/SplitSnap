@@ -8,7 +8,7 @@ MINIAPP_SHORT_NAME = "Jekluy"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 OPENROUTER_MODEL = "openrouter/free"
 ZAI_MODEL = "glm-4.6v-flash"
-DAILY_SCAN_LIMIT = "5"
+DAILY_SCAN_LIMIT = "10"
 DEV_BYPASS_AUTH = "false"
 
 # Replace database_id after running: npx wrangler d1 create jekluy-db

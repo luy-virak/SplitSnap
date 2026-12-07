@@ -55,6 +55,9 @@ export function HomeView({
   const [deletingBillId, setDeletingBillId] = useState<string | null>(null);
 
   const qrUrl = resolveMediaUrl(user?.payment_qr_url);
+  const scansUsed = user?.daily_scan_count ?? 0;
+  const scanLimit = user?.daily_scan_limit ?? 10;
+  const scanLimitReached = scansUsed >= scanLimit;
 
   const handleScanChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -117,29 +120,47 @@ export function HomeView({
           <span className="text-[16px] font-semibold text-tg-text">
             Snap or Upload Receipt
           </span>
-          <span className="text-[13px] text-tg-hint mt-0.5 mb-3.5">
+          <span className="text-[13px] text-tg-hint mt-0.5 mb-2.5">
             Extracts dishes, quantities, tax &amp; service automatically
           </span>
+
+          <div
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-semibold tabular-nums mb-3.5 ${
+              scanLimitReached
+                ? "bg-danger/15 text-danger"
+                : scansUsed >= scanLimit - 2
+                  ? "bg-amber-tint text-amber-text"
+                  : "bg-card border border-divider text-tg-hint"
+            }`}
+          >
+            <span>
+              {scanLimitReached
+                ? `Daily limit reached (${scansUsed} / ${scanLimit} scans today)`
+                : `Scans used today: ${scansUsed} / ${scanLimit}`}
+            </span>
+          </div>
 
           <div className="w-full grid grid-cols-2 gap-2.5">
             <button
               type="button"
+              disabled={scanLimitReached}
               onClick={() => {
                 triggerHaptic("light");
                 cameraInputRef.current?.click();
               }}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-btn bg-primary text-primary-fg text-[14px] font-semibold transition-opacity duration-150 active:opacity-85"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-btn bg-primary text-primary-fg text-[14px] font-semibold transition-opacity duration-150 active:opacity-85 disabled:opacity-45"
             >
               <Camera className="w-4 h-4 shrink-0" />
               Take Photo
             </button>
             <button
               type="button"
+              disabled={scanLimitReached}
               onClick={() => {
                 triggerHaptic("light");
                 uploadInputRef.current?.click();
               }}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-btn bg-card border border-divider text-tg-text text-[14px] font-semibold transition-opacity duration-150 active:opacity-85"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-btn bg-card border border-divider text-tg-text text-[14px] font-semibold transition-opacity duration-150 active:opacity-85 disabled:opacity-45"
             >
               <Upload className="w-4 h-4 shrink-0 text-primary" />
               Upload Photo

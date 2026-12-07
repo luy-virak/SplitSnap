@@ -20,13 +20,21 @@ const ALLOWED_MIMES: Record<string, string> = {
   "image/webp": ".webp",
 };
 
-export function toUserPublic(u: UserRow): UserPublic {
+export function getDailyScanLimit(env?: Pick<Env, "DAILY_SCAN_LIMIT">): number {
+  return Number.parseInt(env?.DAILY_SCAN_LIMIT || "10", 10) || 10;
+}
+
+export function toUserPublic(u: UserRow, dailyScanLimit?: number): UserPublic {
+  const today = new Date().toISOString().slice(0, 10);
+  const usedToday = u.last_scan_date === today ? u.daily_scan_count : 0;
   return {
     telegram_id: u.telegram_id,
     username: u.username,
     first_name: u.first_name,
     avatar_url: u.avatar_url,
     payment_qr_url: u.payment_qr_url,
+    daily_scan_count: usedToday,
+    ...(dailyScanLimit !== undefined ? { daily_scan_limit: dailyScanLimit } : {}),
   };
 }
 

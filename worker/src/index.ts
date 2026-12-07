@@ -6,6 +6,7 @@ import {
   createBillFromOcr,
   createDemoBill,
   deleteBillForUser,
+  getDailyScanLimit,
   getMedia,
   listUserBills,
   pruneExcessBillsForHost,
@@ -168,7 +169,7 @@ async function requireAuth(c: AppContext, next: () => Promise<void>) {
 app.use("/api/*", requireAuth);
 
 // --- User Routes ---
-app.get("/api/me", (c) => c.json(toUserPublic(c.get("user"))));
+app.get("/api/me", (c) => c.json(toUserPublic(c.get("user"), getDailyScanLimit(c.env))));
 
 app.post("/api/me/payment-qr", async (c) => {
   const user = c.get("user");
@@ -203,7 +204,7 @@ app.post("/api/me/payment-qr", async (c) => {
   const updated = (await c.env.DB.prepare("SELECT * FROM users WHERE telegram_id = ?")
     .bind(user.telegram_id)
     .first<UserRow>())!;
-  return c.json(toUserPublic(updated));
+  return c.json(toUserPublic(updated, getDailyScanLimit(c.env)));
 });
 
 // --- Bill Routes ---

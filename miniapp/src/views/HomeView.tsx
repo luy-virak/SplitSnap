@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -375,12 +375,14 @@ function SwipeableBillRow({
   onDelete,
 }: SwipeableBillRowProps) {
   const badge = STATUS_STYLES[bill.status];
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const [dragOffset, setDragOffset] = useState<number | null>(null);
   const [armedAutoDelete, setArmedAutoDelete] = useState(false);
+  const [exiting, setExiting] = useState(false);
   const dragOffsetRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const gestureRef = useRef<{
-    pointerId: number;
+    mode: "touch" | "mouse";
     startX: number;
     startY: number;
     baseOffset: number;
@@ -390,18 +392,30 @@ function SwipeableBillRow({
     armed: boolean;
   } | null>(null);
 
-  const translateX = dragOffset !== null ? dragOffset : isOpen ? -SWIPE_ACTION_WIDTH : 0;
+  const triggerAnimatedDelete = () => {
+    setExiting(true);
+    setDragOffset(null);
+    setArmedAutoDelete(false);
+    // Let the slide-out + collapse animation play smoothly alongside the API delete
+    void onDelete().catch(() => {
+      setExiting(false);
+    });
+  };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isDeleting) return;
-    if (e.pointerType === "mouse" && e.button !== 0) return;
-    const rowWidth = e.currentTarget.offsetWidth || 360;
+  const beginSwipe = (
+    mode: "touch" | "mouse",
+    clientX: number,
+    clientY: number,
+    el: HTMLDivElement,
+  ) => {
+    if (isDeleting || exiting) return;
+    const rowWidth = el.offsetWidth || 360;
     const autoDeleteThreshold = Math.max(150, Math.round(rowWidth * 0.48));
     dragOffsetRef.current = null;
     gestureRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
+      mode,
+      startX: clientX,
+      startY: clientY,
       baseOffset: isOpen ? -SWIPE_ACTION_WIDTH : 0,
       rowWidth,
       autoDeleteThreshold,
@@ -410,28 +424,27 @@ function SwipeableBillRow({
     };
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const moveSwipe = (clientX: number, clientY: number, preventDefault?: () => void) => {
     const g = gestureRef.current;
-    if (!g || g.pointerId !== e.pointerId) return;
+    if (!g) return;
 
-    const dx = e.clientX - g.startX;
-    const dy = e.clientY - g.startY;
+    const dx = clientX - g.startX;
+    const dy = clientY - g.startY;
 
     if (!g.locked) {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      if (Math.abs(dy) > Math.abs(dx)) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      // Forgiving horizontal lock for natural thumb arc on mobile
+      if (Math.abs(dy) > Math.abs(dx) * 1.15) {
         g.locked = "vertical";
         return;
       }
       g.locked = "horizontal";
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if capture is unsupported
-      }
     }
 
     if (g.locked !== "horizontal") return;
+    // Prevent iOS/Android WebView from cancelling the horizontal gesture
+    preventDefault?.();
+
     const next = Math.max(-g.rowWidth, Math.min(0, g.baseOffset + dx));
     const nowArmed = -next >= g.autoDeleteThreshold;
     if (nowArmed !== g.armed) {
@@ -443,81 +456,147 @@ function SwipeableBillRow({
     setDragOffset(next);
   };
 
-  const finishGesture = (e: React.PointerEvent<HTMLDivElement>) => {
+  const endSwipe = (cancelled = false) => {
     const g = gestureRef.current;
-    if (!g || g.pointerId !== e.pointerId) return;
+    if (!g) return;
     const wasHorizontal = g.locked === "horizontal";
     const finalX = dragOffsetRef.current ?? g.baseOffset;
-    const shouldAutoDelete = wasHorizontal && -finalX >= g.autoDeleteThreshold;
+    const shouldAutoDelete = !cancelled && wasHorizontal && -finalX >= g.autoDeleteThreshold;
     gestureRef.current = null;
     dragOffsetRef.current = null;
-    setDragOffset(null);
-    setArmedAutoDelete(false);
 
     if (wasHorizontal) {
       suppressClickRef.current = true;
       window.setTimeout(() => {
         suppressClickRef.current = false;
-      }, 250);
+      }, 260);
+
       if (shouldAutoDelete) {
-        void onDelete();
-      } else if (finalX <= -(SWIPE_ACTION_WIDTH / 2)) {
+        triggerAnimatedDelete();
+        return;
+      }
+      setDragOffset(null);
+      setArmedAutoDelete(false);
+      if (finalX <= -(SWIPE_ACTION_WIDTH / 2)) {
         if (!isOpen) triggerHaptic("light");
         onOpenSwipe();
       } else {
         onCloseSwipe();
       }
+    } else {
+      setDragOffset(null);
+      setArmedAutoDelete(false);
     }
   };
 
-  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    const g = gestureRef.current;
-    if (!g || g.pointerId !== e.pointerId) return;
-    gestureRef.current = null;
-    dragOffsetRef.current = null;
-    setDragOffset(null);
-    setArmedAutoDelete(false);
-    if (!isOpen) {
-      onCloseSwipe();
-    }
-  };
+  // Attach non-passive native touchmove listener so mobile WebViews never hijack horizontal swipe
+  const moveSwipeRef = useRef(moveSwipe);
+  moveSwipeRef.current = moveSwipe;
 
-  const showDeleteTray = translateX < 0 || isOpen;
-  const trayWidth = Math.max(SWIPE_ACTION_WIDTH, Math.ceil(-translateX));
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    const onNativeTouchMove = (e: TouchEvent) => {
+      if (!gestureRef.current || gestureRef.current.mode !== "touch") return;
+      const t = e.touches[0];
+      if (!t) return;
+      moveSwipeRef.current(t.clientX, t.clientY, () => {
+        if (e.cancelable) e.preventDefault();
+      });
+    };
+    el.addEventListener("touchmove", onNativeTouchMove, { passive: false });
+    return () => el.removeEventListener("touchmove", onNativeTouchMove);
+  }, []);
+
+  const translateX = exiting
+    ? -460
+    : dragOffset !== null
+      ? dragOffset
+      : isOpen
+        ? -SWIPE_ACTION_WIDTH
+        : 0;
+
+  const isDragging = dragOffset !== null;
+  const showDeleteTray = translateX < 0 || isOpen || exiting;
+  const trayWidth = exiting ? "100%" : `${Math.max(SWIPE_ACTION_WIDTH, Math.ceil(-translateX))}px`;
 
   return (
-    <div className="relative overflow-hidden bg-card">
+    <div
+      style={{
+        maxHeight: exiting ? "0px" : "120px",
+        opacity: exiting ? 0 : 1,
+        transition: exiting
+          ? "max-height 240ms cubic-bezier(0.22, 1, 0.36, 1) 80ms, opacity 200ms ease-out 60ms"
+          : "none",
+      }}
+      className="relative overflow-hidden bg-card"
+    >
       {/* Revealed Delete Action (right side only when swiping left) */}
       <div
-        style={{ width: `${trayWidth}px` }}
+        style={{
+          width: trayWidth,
+          transition: isDragging ? "none" : "width 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }}
         className={`absolute inset-y-0 right-0 bg-danger flex items-stretch justify-end ${
           showDeleteTray ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
         <button
           type="button"
-          disabled={isDeleting || !showDeleteTray}
-          onClick={() => void onDelete()}
-          className="w-full min-w-[84px] px-3 bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:brightness-90 disabled:opacity-60"
+          disabled={isDeleting || exiting || !showDeleteTray}
+          onClick={triggerAnimatedDelete}
+          className="w-full min-w-[84px] px-3 bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:brightness-90 disabled:opacity-70"
           aria-label={`Delete ${bill.merchant_name || "receipt"}`}
         >
-          <Trash2 className="w-4 h-4 shrink-0" />
-          <span className="whitespace-nowrap">
-            {isDeleting ? "..." : armedAutoDelete ? "Release to delete" : "Delete"}
+          <Trash2
+            className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
+              armedAutoDelete ? "scale-125" : "scale-100"
+            }`}
+          />
+          <span className="whitespace-nowrap transition-opacity duration-150">
+            {isDeleting || exiting ? "Deleting..." : armedAutoDelete ? "Release to delete" : "Delete"}
           </span>
         </button>
       </div>
 
       {/* Foreground Bill Row */}
       <div
+        ref={rowRef}
         role="button"
         tabIndex={0}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishGesture}
-        onPointerCancel={handlePointerCancel}
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          if (t) beginSwipe("touch", t.clientX, t.clientY, e.currentTarget);
+        }}
+        onTouchEnd={() => {
+          if (gestureRef.current?.mode === "touch") endSwipe(false);
+        }}
+        onTouchCancel={() => {
+          if (gestureRef.current?.mode === "touch") endSwipe(true);
+        }}
+        onPointerDown={(e) => {
+          if (e.pointerType !== "mouse" || e.button !== 0) return;
+          beginSwipe("mouse", e.clientX, e.clientY, e.currentTarget);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }}
+        onPointerMove={(e) => {
+          if (e.pointerType !== "mouse" || gestureRef.current?.mode !== "mouse") return;
+          moveSwipe(e.clientX, e.clientY);
+        }}
+        onPointerUp={(e) => {
+          if (e.pointerType !== "mouse" || gestureRef.current?.mode !== "mouse") return;
+          endSwipe(false);
+        }}
+        onPointerCancel={(e) => {
+          if (e.pointerType !== "mouse" || gestureRef.current?.mode !== "mouse") return;
+          endSwipe(true);
+        }}
         onClick={() => {
-          if (suppressClickRef.current || dragOffset !== null) return;
+          if (suppressClickRef.current || isDragging || exiting) return;
           onSelect();
         }}
         onKeyDown={(e) => {
@@ -528,7 +607,11 @@ function SwipeableBillRow({
         }}
         style={{
           transform: `translate3d(${translateX}px, 0, 0)`,
-          transition: dragOffset === null ? "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
+          transition: isDragging
+            ? "none"
+            : exiting
+              ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
+              : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
         className="relative z-10 w-full bg-card px-4 py-3 flex items-center justify-between gap-3 text-left select-none touch-pan-y active:brightness-95"
       >

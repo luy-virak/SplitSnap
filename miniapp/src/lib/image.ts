@@ -24,7 +24,10 @@ async function loadDrawableImage(
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error("Could not decode image"));
+    el.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Could not decode image"));
+    };
     el.src = objectUrl;
   });
 
@@ -36,13 +39,41 @@ async function loadDrawableImage(
   };
 }
 
+function isLikelyImageFile(file: File): boolean {
+  if (file.type) {
+    return file.type.startsWith("image/");
+  }
+  return !file.name || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(file.name);
+}
+
+function drawToJpegCanvas(
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+): HTMLCanvasElement | null {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return null;
+  }
+  // Fill white background so transparent PNGs (e.g., KHQR codes) never turn black in JPEG
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas;
+}
+
 export async function compressImageForUpload(
   file: File,
   maxWidth = 1800,
   quality = 0.85,
   targetMaxBytes = 700 * 1024,
 ): Promise<File> {
-  if (!file.type.startsWith("image/") || file.size < 180 * 1024) {
+  if (!isLikelyImageFile(file) || file.size < 180 * 1024) {
     return file;
   }
 
@@ -56,26 +87,43 @@ export async function compressImageForUpload(
     const width = Math.max(1, Math.round(srcW * scale));
     const height = Math.max(1, Math.round(srcH * scale));
 
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
+    const canvas = drawToJpegCanvas(source, width, height);
+    if (!canvas) {
       cleanup();
       return file;
     }
-
-    ctx.drawImage(source, 0, 0, width, height);
     cleanup();
 
-    const encode = (q: number) =>
-      new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", q));
+    const encode = (c: HTMLCanvasElement, q: number) =>
+      new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", q));
 
-    let blob = await encode(quality);
+    let blob = await encode(canvas, quality);
     if (blob && blob.size > targetMaxBytes) {
-      const smaller = await encode(0.72);
+      const smaller = await encode(canvas, 0.72);
       if (smaller) blob = smaller;
     }
+
+    // Dimension-downscale fallback if still above targetMaxBytes (e.g., dense 4K photo)
+    if (blob && blob.size > targetMaxBytes) {
+      const downscaleFactor = Math.max(
+        0.5,
+        Math.min(0.75, Math.sqrt(targetMaxBytes / blob.size) * 0.92),
+      );
+      const smallW = Math.max(1, Math.round(width * downscaleFactor));
+      const smallH = Math.max(1, Math.round(height * downscaleFactor));
+      const smallCanvas = drawToJpegCanvas(canvas, smallW, smallH);
+      if (smallCanvas) {
+        const downscaled = await encode(smallCanvas, 0.72);
+        smallCanvas.width = 0;
+        smallCanvas.height = 0;
+        if (downscaled && downscaled.size < blob.size) {
+          blob = downscaled;
+        }
+      }
+    }
+
+    canvas.width = 0;
+    canvas.height = 0;
 
     if (!blob || blob.size >= file.size) {
       return file;

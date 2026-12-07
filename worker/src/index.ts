@@ -1,11 +1,12 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
-import { BillRoom, broadcastBillUpdate, getRoomActiveUsers } from "./billRoom";
+import { BillRoom, broadcastBillUpdate, closeBillRoom, getRoomActiveUsers } from "./billRoom";
 import {
   buildBillDetail,
   createBillFromOcr,
   createDemoBill,
   deleteBillForUser,
+  deleteMediaByUrl,
   getCachedAiStatus,
   getDailyScanLimit,
   getMedia,
@@ -18,13 +19,14 @@ import {
   toUserPublic,
   upsertUser,
 } from "./db";
+import { encodeUtf8Base64, isValidBillStatus } from "./formatters";
 import {
   DailyScanQuotaError,
   OCRProviderError,
   extractReceiptWithCache,
   probeAiAvailability,
-  probeAiAvailabilityDetailed,
 } from "./ocr";
+import { isValidShareWeight } from "./settlement";
 import {
   handleTelegramUpdate,
   notifyHostGuestLockedShare,
@@ -63,29 +65,64 @@ type AppContext = Context<{ Bindings: Env; Variables: { user: UserRow } }>;
 
 const app = new Hono<{ Bindings: Env; Variables: { user: UserRow } }>();
 
+const PRODUCTION_ORIGINS = new Set(["https://jekluy.pages.dev"]);
+
+function isAllowedCorsOrigin(origin: string, env: Env): boolean {
+  if (!origin) return false;
+  if (PRODUCTION_ORIGINS.has(origin)) return true;
+  const miniappUrl = (env.MINIAPP_URL || "").trim();
+  if (miniappUrl) {
+    try {
+      if (new URL(miniappUrl).origin === origin) return true;
+    } catch {
+      // ignore invalid MINIAPP_URL
+    }
+  }
+  if (
+    env.DEV_BYPASS_AUTH === "true" &&
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parsePositiveIntId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+async function parseJsonBody<T>(c: Context): Promise<{ ok: true; data: T } | { ok: false }> {
+  try {
+    const data = (await c.req.json()) as T;
+    if (typeof data !== "object" || data === null) return { ok: false };
+    return { ok: true, data };
+  } catch {
+    return { ok: false };
+  }
+}
+
 app.use(
   "*",
   cors({
-    origin: "*",
+    origin: (origin, c) => (isAllowedCorsOrigin(origin, c.env) ? origin : ""),
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Authorization", "Content-Type", "X-Dev-User-Id", "X-Dev-Username", "X-Dev-First-Name"],
   }),
 );
 
 app.onError((err, c) => {
-  return c.json(
-    { detail: err instanceof Error ? err.message : "Internal server error" },
-    500,
-  );
+  console.error("[Worker] Unhandled error:", err instanceof Error ? err.message : "unknown");
+  return c.json({ detail: "Internal server error" }, 500);
 });
 
 // Liveness endpoint
 app.get("/health", (c) => c.json({ status: "ok", runtime: "cloudflare-worker" }));
 
 app.get("/health/ai", async (c) => {
-  const detail = await probeAiAvailabilityDetailed(c.env);
-  c.executionCtx.waitUntil(recordAiStatus(c.env.DB, detail.status));
-  return c.json(detail);
+  const cached = await getCachedAiStatus(c.env.DB);
+  return c.json({ status: cached.status, cached: true });
 });
 
 // Serve uploaded receipts & payment QRs
@@ -97,6 +134,7 @@ app.get("/uploads/*", async (c) => {
   return new Response(media.data, {
     headers: {
       "Content-Type": media.contentType,
+      "X-Content-Type-Options": "nosniff",
       "Cache-Control": "public, max-age=31536000, immutable",
     },
   });
@@ -109,8 +147,11 @@ app.post("/webhook/telegram", async (c) => {
   if (!expected || !secret || !timingSafeEqual(secret, expected)) {
     return c.json({ detail: "Invalid Telegram webhook secret token" }, 403);
   }
-  const update = await c.req.json();
-  c.executionCtx.waitUntil(handleTelegramUpdate(c.env, update));
+  const parsed = await parseJsonBody<Parameters<typeof handleTelegramUpdate>[1]>(c);
+  if (!parsed.ok) {
+    return c.json({ detail: "Invalid JSON payload" }, 400);
+  }
+  c.executionCtx.waitUntil(handleTelegramUpdate(c.env, parsed.data));
   return c.json({ ok: true });
 });
 
@@ -138,10 +179,14 @@ app.get("/ws/bills/:billId", async (c) => {
 
   const stub = c.env.BILL_ROOM.get(c.env.BILL_ROOM.idFromName(billId));
   const headers = new Headers(c.req.raw.headers);
-  headers.set("X-User-Json", JSON.stringify(toUserPublic(user)));
-  headers.set("X-Bill-Json", JSON.stringify(bill));
+  headers.set("X-User-B64", encodeUtf8Base64(JSON.stringify(toUserPublic(user))));
+  headers.set("X-Bill-Id", billId);
 
-  return stub.fetch(new Request("https://room/connect", { headers }));
+  const wsResp = await stub.fetch(new Request("https://room/connect", { headers }));
+  if (wsResp.status === 101) {
+    c.executionCtx.waitUntil(broadcastBillUpdate(c.env, billId, bill, "presence"));
+  }
+  return wsResp;
 });
 
 // Auth Middleware for /api/*
@@ -219,9 +264,14 @@ app.post("/api/me/payment-qr", async (c) => {
   if (!qrUrl) {
     return c.json({ detail: "Payment QR image is too large. Please use a smaller image (<850 KB)." }, 413);
   }
+  const oldQrUrl = user.payment_qr_url;
   await c.env.DB.prepare("UPDATE users SET payment_qr_url = ? WHERE telegram_id = ?")
     .bind(qrUrl, user.telegram_id)
     .run();
+
+  if (oldQrUrl && oldQrUrl !== qrUrl) {
+    c.executionCtx.waitUntil(deleteMediaByUrl(c.env, oldQrUrl));
+  }
 
   const updated = (await c.env.DB.prepare("SELECT * FROM users WHERE telegram_id = ?")
     .bind(user.telegram_id)
@@ -319,6 +369,11 @@ app.delete("/api/bills/:billId", async (c) => {
   if (outcome === "not_found") {
     return c.json({ detail: "Bill not found" }, 404);
   }
+  if (outcome === "left") {
+    await snapshotAndBroadcast(c, billId);
+  } else if (outcome === "deleted") {
+    c.executionCtx.waitUntil(closeBillRoom(c.env, billId));
+  }
   return c.json({ ok: true, action: outcome });
 });
 
@@ -349,7 +404,30 @@ app.patch("/api/bills/:billId", async (c) => {
     return c.json({ detail: "Only the bill host can modify bill details or items" }, 403);
   }
 
-  const body = (await c.req.json()) as Record<string, unknown>;
+  const parsed = await parseJsonBody<Record<string, unknown>>(c);
+  if (!parsed.ok) return c.json({ detail: "Invalid JSON payload" }, 400);
+  const body = parsed.data;
+
+  if ("status" in body && body.status !== undefined && !isValidBillStatus(body.status)) {
+    return c.json({ detail: "Invalid status. Must be draft, claiming, or settled." }, 400);
+  }
+
+  const numericFields = [
+    "subtotal_minor",
+    "tax_minor",
+    "service_charge_minor",
+    "discount_minor",
+    "grand_total_minor",
+  ] as const;
+  for (const field of numericFields) {
+    if (field in body && body[field] !== undefined) {
+      const n = Number(body[field]);
+      if (!Number.isFinite(n)) {
+        return c.json({ detail: `Invalid numeric value for ${field}` }, 400);
+      }
+    }
+  }
+
   const sets: string[] = [];
   const vals: unknown[] = [];
 
@@ -395,21 +473,30 @@ app.post("/api/bills/:billId/items", async (c) => {
     return c.json({ detail: "Only the bill host can modify bill details or items" }, 403);
   }
 
-  const body = (await c.req.json()) as {
+  const parsed = await parseJsonBody<{
     name?: string;
     quantity?: number;
     unit_price_minor?: number;
     total_price_minor?: number;
     sort_order?: number;
-  };
+  }>(c);
+  if (!parsed.ok) return c.json({ detail: "Invalid JSON payload" }, 400);
+  const body = parsed.data;
   const name = (body.name || "").trim();
   if (!name) return c.json({ detail: "Item name is required" }, 400);
-  const quantity = Math.max(1, Math.round(Number(body.quantity ?? 1)));
-  const unitPrice = Math.max(0, Math.round(Number(body.unit_price_minor ?? 0)));
-  const totalPrice =
-    body.total_price_minor !== undefined
-      ? Math.max(0, Math.round(Number(body.total_price_minor)))
-      : unitPrice * quantity;
+  const rawQty = Number(body.quantity ?? 1);
+  const rawUnit = Number(body.unit_price_minor ?? 0);
+  const rawTotal = body.total_price_minor !== undefined ? Number(body.total_price_minor) : null;
+  if (
+    !Number.isFinite(rawQty) ||
+    !Number.isFinite(rawUnit) ||
+    (rawTotal !== null && !Number.isFinite(rawTotal))
+  ) {
+    return c.json({ detail: "Invalid numeric item fields" }, 400);
+  }
+  const quantity = Math.max(1, Math.round(rawQty));
+  const unitPrice = Math.max(0, Math.round(rawUnit));
+  const totalPrice = rawTotal !== null ? Math.max(0, Math.round(rawTotal)) : unitPrice * quantity;
 
   const cnt = await c.env.DB.prepare("SELECT COUNT(*) as c FROM bill_items WHERE bill_id = ?")
     .bind(billId)
@@ -429,7 +516,8 @@ app.post("/api/bills/:billId/items", async (c) => {
 
 app.patch("/api/bills/:billId/items/:itemId", async (c) => {
   const billId = c.req.param("billId");
-  const itemId = Number.parseInt(c.req.param("itemId"), 10);
+  const itemId = parsePositiveIntId(c.req.param("itemId"));
+  if (!itemId) return c.json({ detail: "Invalid item ID" }, 400);
   const user = c.get("user");
 
   const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
@@ -445,7 +533,15 @@ app.patch("/api/bills/:billId/items/:itemId", async (c) => {
     .first<BillItemRow>();
   if (!item) return c.json({ detail: "Bill item not found" }, 404);
 
-  const body = (await c.req.json()) as Partial<BillItemRow>;
+  const parsed = await parseJsonBody<Partial<BillItemRow>>(c);
+  if (!parsed.ok) return c.json({ detail: "Invalid JSON payload" }, 400);
+  const body = parsed.data;
+
+  for (const field of ["quantity", "unit_price_minor", "total_price_minor", "sort_order"] as const) {
+    if (body[field] !== undefined && !Number.isFinite(Number(body[field]))) {
+      return c.json({ detail: `Invalid numeric value for ${field}` }, 400);
+    }
+  }
   const nextName = body.name !== undefined ? String(body.name).trim() : item.name;
   const nextQty =
     body.quantity !== undefined ? Math.max(1, Math.round(Number(body.quantity))) : item.quantity;
@@ -481,7 +577,8 @@ app.patch("/api/bills/:billId/items/:itemId", async (c) => {
 
 app.delete("/api/bills/:billId/items/:itemId", async (c) => {
   const billId = c.req.param("billId");
-  const itemId = Number.parseInt(c.req.param("itemId"), 10);
+  const itemId = parsePositiveIntId(c.req.param("itemId"));
+  if (!itemId) return c.json({ detail: "Invalid item ID" }, 400);
   const user = c.get("user");
 
   const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
@@ -505,7 +602,8 @@ app.delete("/api/bills/:billId/items/:itemId", async (c) => {
 
 app.post("/api/bills/:billId/items/:itemId/claim", async (c) => {
   const billId = c.req.param("billId");
-  const itemId = Number.parseInt(c.req.param("itemId"), 10);
+  const itemId = parsePositiveIntId(c.req.param("itemId"));
+  if (!itemId) return c.json({ detail: "Invalid item ID" }, 400);
   const user = c.get("user");
 
   const bill = await c.env.DB.prepare("SELECT * FROM bills WHERE id = ?")
@@ -534,28 +632,35 @@ app.post("/api/bills/:billId/items/:itemId/claim", async (c) => {
       await c.env.DB.prepare("DELETE FROM item_claims WHERE id = ?").bind(existing.id).run();
     } else {
       await c.env.DB.prepare(
-        "INSERT INTO item_claims (bill_item_id, user_telegram_id, share_weight, created_at) VALUES (?, ?, '1', ?)",
+        `INSERT INTO item_claims (bill_item_id, user_telegram_id, share_weight, created_at)
+         VALUES (?, ?, '1', ?)
+         ON CONFLICT(bill_item_id, user_telegram_id) DO UPDATE SET share_weight = excluded.share_weight`,
       )
         .bind(itemId, user.telegram_id, new Date().toISOString())
         .run();
     }
-  } else if (Number(sw) <= 0) {
+  } else if (sw === 0 || (typeof sw === "string" && sw.trim() === "0")) {
     if (existing) {
       await c.env.DB.prepare("DELETE FROM item_claims WHERE id = ?").bind(existing.id).run();
     }
   } else {
-    const weightStr = String(sw);
-    if (existing) {
-      await c.env.DB.prepare("UPDATE item_claims SET share_weight = ? WHERE id = ?")
-        .bind(weightStr, existing.id)
-        .run();
-    } else {
-      await c.env.DB.prepare(
-        "INSERT INTO item_claims (bill_item_id, user_telegram_id, share_weight, created_at) VALUES (?, ?, ?, ?)",
-      )
-        .bind(itemId, user.telegram_id, weightStr, new Date().toISOString())
-        .run();
+    if (
+      (typeof sw !== "string" && typeof sw !== "number") ||
+      !isValidShareWeight(sw)
+    ) {
+      return c.json(
+        { detail: "Invalid share_weight. Must be a positive number with up to 4 digits and 4 decimal places." },
+        400,
+      );
     }
+    const weightStr = String(sw).trim();
+    await c.env.DB.prepare(
+      `INSERT INTO item_claims (bill_item_id, user_telegram_id, share_weight, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(bill_item_id, user_telegram_id) DO UPDATE SET share_weight = excluded.share_weight`,
+    )
+      .bind(itemId, user.telegram_id, weightStr, new Date().toISOString())
+      .run();
   }
 
   const detail = await snapshotAndBroadcast(c, billId);
@@ -570,7 +675,9 @@ app.post("/api/bills/:billId/settlements/mark-paid", async (c) => {
     .first<BillRow>();
   if (!bill) return c.json({ detail: "Bill not found" }, 404);
 
-  const body = (await c.req.json()) as { user_telegram_id?: number | null; is_paid?: boolean };
+  const parsed = await parseJsonBody<{ user_telegram_id?: number | null; is_paid?: boolean }>(c);
+  if (!parsed.ok) return c.json({ detail: "Invalid JSON payload" }, 400);
+  const body = parsed.data;
   const targetUid = body.user_telegram_id || user.telegram_id;
   const isPaid = body.is_paid ?? true;
 
@@ -618,12 +725,36 @@ app.post("/api/bills/:billId/lock-share", async (c) => {
 
 app.post("/api/bills/:billId/post-summary", async (c) => {
   const billId = c.req.param("billId");
+  const user = c.get("user");
+  const bill = await c.env.DB.prepare("SELECT id, host_telegram_id FROM bills WHERE id = ?")
+    .bind(billId)
+    .first<{ id: string; host_telegram_id: number }>();
+  if (!bill) return c.json({ detail: "Bill not found" }, 404);
+
+  if (bill.host_telegram_id !== user.telegram_id) {
+    const participantRow = await c.env.DB.prepare(
+      `SELECT 1 as ok FROM item_claims ic
+       INNER JOIN bill_items bi ON bi.id = ic.bill_item_id
+       WHERE bi.bill_id = ? AND ic.user_telegram_id = ?
+       UNION ALL
+       SELECT 1 as ok FROM bill_settlements
+       WHERE bill_id = ? AND user_telegram_id = ?
+       LIMIT 1`,
+    )
+      .bind(billId, user.telegram_id, billId, user.telegram_id)
+      .first<{ ok: number }>();
+    if (!participantRow) {
+      return c.json({ detail: "Only the bill host or participants can post a summary" }, 403);
+    }
+  }
+
   try {
     const res = await postBillSummaryToTelegram(c.env, billId);
     if (!res) return c.json({ detail: "Bill not found" }, 404);
     return c.json(res);
   } catch (err) {
-    return c.json({ detail: `Telegram summary error: ${String(err)}` }, 502);
+    console.error("[Telegram] post-summary error:", err instanceof Error ? err.message : "unknown");
+    return c.json({ detail: "Failed to post bill summary to Telegram" }, 502);
   }
 });
 

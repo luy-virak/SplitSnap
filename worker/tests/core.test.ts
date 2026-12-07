@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { calculateSettlement } from "../src/settlement";
+import { decodeUtf8Base64, encodeUtf8Base64, isValidBillStatus } from "../src/formatters";
+import { calculateSettlement, isValidShareWeight } from "../src/settlement";
 import { TelegramAuthError, verifyTelegramInitData } from "../src/telegramAuth";
 
 async function signInitData(
@@ -199,5 +200,55 @@ describe("Cloudflare Worker Khmer Unicode Normalizer & Deterministic Validator",
     expect(repaired.subtotal_minor).toBe(126000);
     expect(repaired.items[4]).toMatchObject({ quantity: 4, unit_price_minor: 1000, total_price_minor: 4000 });
     expect(repaired.items[5]).toMatchObject({ quantity: 3, unit_price_minor: 6000, total_price_minor: 18000 });
+  });
+});
+
+describe("Cloudflare Worker Production-Hardening Guards", () => {
+  it("validates share_weight and blocks BigInt DoS, negative, zero, and NaN payloads", () => {
+    // Valid positive weights (up to 4 integer digits and 4 decimal digits)
+    expect(isValidShareWeight("1")).toBe(true);
+    expect(isValidShareWeight("0.5")).toBe(true);
+    expect(isValidShareWeight("2.25")).toBe(true);
+    expect(isValidShareWeight(3)).toBe(true);
+    expect(isValidShareWeight("9999.9999")).toBe(true);
+
+    // Blocked DoS / invalid payloads
+    const dosPayload = "0." + "0".repeat(50_000) + "1";
+    expect(isValidShareWeight(dosPayload)).toBe(false);
+    expect(isValidShareWeight("-1")).toBe(false);
+    expect(isValidShareWeight(-0.5)).toBe(false);
+    expect(isValidShareWeight("0")).toBe(false);
+    expect(isValidShareWeight("0.0000")).toBe(false);
+    expect(isValidShareWeight(0)).toBe(false);
+    expect(isValidShareWeight("NaN")).toBe(false);
+    expect(isValidShareWeight(Number.NaN)).toBe(false);
+    expect(isValidShareWeight(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(isValidShareWeight("1e5")).toBe(false);
+    expect(isValidShareWeight("abc")).toBe(false);
+    expect(isValidShareWeight("10000")).toBe(false);
+  });
+
+  it("round-trips UTF-8 Base64 encoding for Khmer script, emojis, and ASCII", () => {
+    const sample = JSON.stringify({
+      telegram_id: 1001,
+      first_name: "វិរៈ 🍜🔥",
+      merchant_name: "ភោជនីយដ្ឋាន មរតក (Morodok Khmer)",
+    });
+    const encoded = encodeUtf8Base64(sample);
+    // Must be pure ASCII so Fetch Headers never throws ByteString TypeError
+    expect(/^[\x00-\x7F]+$/.test(encoded)).toBe(true);
+    expect(decodeUtf8Base64(encoded)).toBe(sample);
+  });
+
+  it("validates bill status allowlist", () => {
+    expect(isValidBillStatus("draft")).toBe(true);
+    expect(isValidBillStatus("claiming")).toBe(true);
+    expect(isValidBillStatus("settled")).toBe(true);
+
+    expect(isValidBillStatus("paid")).toBe(false);
+    expect(isValidBillStatus("DRAFT")).toBe(false);
+    expect(isValidBillStatus("")).toBe(false);
+    expect(isValidBillStatus(null)).toBe(false);
+    expect(isValidBillStatus(123)).toBe(false);
   });
 });

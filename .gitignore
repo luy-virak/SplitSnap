@@ -24,8 +24,8 @@ worker/.wrangler/
 
 # Environment & Secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Databases & Uploads
 *.db

@@ -1,10 +1,11 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Camera,
   ChevronRight,
   QrCode,
   ReceiptText,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
@@ -21,6 +22,8 @@ interface HomeViewProps {
   user: UserPublic | null;
   bills: BillSummary[];
   loadingBills: boolean;
+  loadError?: boolean;
+  onRetryLoad?: () => void;
   uploadingQr: boolean;
   onScanFile: (file: File) => void;
   onUploadQr: (file: File) => void;
@@ -41,6 +44,8 @@ export function HomeView({
   user,
   bills,
   loadingBills,
+  loadError = false,
+  onRetryLoad,
   uploadingQr,
   onScanFile,
   onUploadQr,
@@ -278,6 +283,29 @@ export function HomeView({
               </div>
             ))}
           </div>
+        ) : loadError && bills.length === 0 ? (
+          <div className="px-4 py-8 text-center">
+            <div className="w-10 h-10 rounded-full bg-danger/15 text-danger inline-flex items-center justify-center mb-2">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <p className="text-[14px] font-medium text-tg-text">Could not load bills</p>
+            <p className="text-[12px] text-tg-hint mt-0.5">
+              Check your connection and try again.
+            </p>
+            {onRetryLoad && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  onRetryLoad();
+                }}
+                className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-primary-tint text-primary-text text-[12px] font-semibold active:opacity-80"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
         ) : bills.length === 0 ? (
           <div className="px-4 py-8 text-center">
             <div className="w-10 h-10 rounded-full bg-neutral-tint text-tg-hint inline-flex items-center justify-center mb-2">
@@ -348,6 +376,8 @@ function SwipeableBillRow({
 }: SwipeableBillRowProps) {
   const badge = STATUS_STYLES[bill.status];
   const [dragOffset, setDragOffset] = useState<number | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const dragOffsetRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const gestureRef = useRef<{
     pointerId: number;
@@ -358,11 +388,18 @@ function SwipeableBillRow({
     moved: boolean;
   } | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmingDelete(false);
+    }
+  }, [isOpen]);
+
   const translateX = dragOffset !== null ? dragOffset : isOpen ? -SWIPE_ACTION_WIDTH : 0;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isDeleting) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    dragOffsetRef.current = null;
     gestureRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -397,6 +434,7 @@ function SwipeableBillRow({
 
     if (g.locked !== "horizontal") return;
     const next = Math.max(-SWIPE_ACTION_WIDTH - 16, Math.min(0, g.baseOffset + dx));
+    dragOffsetRef.current = next;
     setDragOffset(next);
   };
 
@@ -404,8 +442,9 @@ function SwipeableBillRow({
     const g = gestureRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     const wasHorizontal = g.locked === "horizontal";
-    const finalX = dragOffset ?? g.baseOffset;
+    const finalX = dragOffsetRef.current ?? g.baseOffset;
     gestureRef.current = null;
+    dragOffsetRef.current = null;
     setDragOffset(null);
 
     if (wasHorizontal) {
@@ -422,18 +461,43 @@ function SwipeableBillRow({
     }
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    gestureRef.current = null;
+    dragOffsetRef.current = null;
+    setDragOffset(null);
+    if (!isOpen) {
+      onCloseSwipe();
+    }
+  };
+
+  const handleDeleteClick = () => {
+    if (bill.is_host && !confirmingDelete) {
+      triggerHaptic("light");
+      setConfirmingDelete(true);
+      return;
+    }
+    setConfirmingDelete(false);
+    void onDelete();
+  };
+
   return (
     <div className="relative overflow-hidden bg-danger">
       {/* Revealed Delete Action */}
       <button
         type="button"
         disabled={isDeleting}
-        onClick={() => void onDelete()}
+        onClick={handleDeleteClick}
         className="absolute inset-y-0 right-0 w-[84px] bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:opacity-85 disabled:opacity-60"
-        aria-label={`Delete ${bill.merchant_name || "receipt"}`}
+        aria-label={
+          confirmingDelete
+            ? `Confirm delete ${bill.merchant_name || "receipt"}`
+            : `Delete ${bill.merchant_name || "receipt"}`
+        }
       >
         <Trash2 className="w-4 h-4" />
-        <span>{isDeleting ? "..." : "Delete"}</span>
+        <span>{isDeleting ? "..." : confirmingDelete ? "Confirm?" : "Delete"}</span>
       </button>
 
       {/* Foreground Bill Row */}
@@ -443,7 +507,7 @@ function SwipeableBillRow({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finishGesture}
-        onPointerCancel={finishGesture}
+        onPointerCancel={handlePointerCancel}
         onClick={() => {
           if (suppressClickRef.current || dragOffset !== null) return;
           onSelect();

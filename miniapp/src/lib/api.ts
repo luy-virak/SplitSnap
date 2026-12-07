@@ -57,7 +57,11 @@ export class ApiError extends Error {
   }
 }
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = 15_000,
+): Promise<T> {
   const headers: Record<string, string> = {
     ...buildAuthHeaders(),
     ...(init.headers as Record<string, string> | undefined),
@@ -67,23 +71,49 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers["Content-Type"] = "application/json";
   }
 
-  const resp = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
+  let signal = init.signal;
+  let controller: AbortController | null = null;
+  let timeoutId: number | null = null;
 
-  if (!resp.ok) {
-    let detail = `Request failed (${resp.status})`;
-    try {
-      const json = await resp.json();
-      if (typeof json?.detail === "string") detail = json.detail;
-    } catch {
-      // ignore non-json error body
+  if (!signal && timeoutMs > 0) {
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      signal = AbortSignal.timeout(timeoutMs);
+    } else {
+      controller = new AbortController();
+      signal = controller.signal;
+      timeoutId = window.setTimeout(() => controller?.abort(), timeoutMs);
     }
-    throw new ApiError(resp.status, detail);
   }
 
-  return (await resp.json()) as T;
+  try {
+    const resp = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      signal,
+    });
+
+    if (!resp.ok) {
+      let detail = `Request failed (${resp.status})`;
+      try {
+        const json = await resp.json();
+        if (typeof json?.detail === "string") detail = json.detail;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new ApiError(resp.status, detail);
+    }
+
+    return (await resp.json()) as T;
+  } catch (err) {
+    if (err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new Error("Request timed out (TimeoutError). Please try again.");
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+    }
+  }
 }
 
 export const api = {
@@ -108,7 +138,7 @@ export const api = {
     const compressed = await compressImageForUpload(file, 1800, 0.85, 700 * 1024);
     const form = new FormData();
     form.append("file", compressed);
-    return apiFetch<BillDetail>("/api/bills/scan", { method: "POST", body: form });
+    return apiFetch<BillDetail>("/api/bills/scan", { method: "POST", body: form }, 30_000);
   },
 
   createDemoBill: () => apiFetch<BillDetail>("/api/bills/demo", { method: "POST" }),
@@ -193,8 +223,12 @@ export const api = {
     }),
 };
 
-export function buildBillWsUrl(billId: string): string {
+export function buildBillWsUrl(billId: string): string | null {
   const initData = getTelegramInitData();
+  if (!initData && !import.meta.env.DEV) {
+    return null;
+  }
+
   const base = API_BASE
     ? API_BASE.replace(/^http/, "ws")
     : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;

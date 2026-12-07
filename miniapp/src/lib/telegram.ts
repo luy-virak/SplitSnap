@@ -1,5 +1,5 @@
 import WebApp from "@twa-dev/sdk";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 export function isInsideTelegram(): boolean {
   return Boolean(WebApp.initData && WebApp.initData.length > 0);
@@ -120,24 +120,29 @@ export function closeMiniApp(): boolean {
 }
 
 export function useTelegramBackButton(visible: boolean, onBack: () => void): void {
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+
   useEffect(() => {
     if (!isInsideTelegram()) return;
 
+    const handler = () => onBackRef.current();
+
     if (visible) {
       WebApp.BackButton.show();
-      WebApp.BackButton.onClick(onBack);
+      WebApp.BackButton.onClick(handler);
     } else {
       WebApp.BackButton.hide();
     }
 
     return () => {
       try {
-        WebApp.BackButton.offClick(onBack);
+        WebApp.BackButton.offClick(handler);
       } catch {
         // Ignore
       }
     };
-  }, [visible, onBack]);
+  }, [visible]);
 }
 
 export function useTelegramMainButton(options: {
@@ -148,6 +153,8 @@ export function useTelegramMainButton(options: {
   onClick: () => void;
 }): void {
   const { text, visible, disabled = false, loading = false, onClick } = options;
+  const onClickRef = useRef(onClick);
+  onClickRef.current = onClick;
 
   useEffect(() => {
     if (!isInsideTelegram()) return;
@@ -158,6 +165,25 @@ export function useTelegramMainButton(options: {
       return;
     }
 
+    const handler = () => onClickRef.current();
+    mb.show();
+    mb.onClick(handler);
+
+    return () => {
+      try {
+        mb.offClick(handler);
+        mb.hideProgress();
+        mb.hide();
+      } catch {
+        // Ignore
+      }
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!isInsideTelegram() || !visible) return;
+
+    const mb = WebApp.MainButton;
     mb.setText(text);
     if (disabled || loading) {
       mb.disable();
@@ -169,18 +195,5 @@ export function useTelegramMainButton(options: {
     } else {
       mb.hideProgress();
     }
-
-    mb.show();
-    mb.onClick(onClick);
-
-    return () => {
-      try {
-        mb.offClick(onClick);
-        mb.hideProgress();
-        mb.hide();
-      } catch {
-        // Ignore
-      }
-    };
-  }, [text, visible, disabled, loading, onClick]);
+  }, [text, visible, disabled, loading]);
 }

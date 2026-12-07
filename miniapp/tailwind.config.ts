@@ -33,6 +33,7 @@ export default {
         "amber-tint": "var(--ss-amber-tint)",
         "amber-text": "var(--ss-amber-text)",
         "amber-accent": "#D97706",
+        danger: "rgb(var(--color-danger-rgb) / <alpha-value>)",
       },
       borderRadius: {
         card: "14px",

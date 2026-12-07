@@ -79,9 +79,19 @@ function frac(n: bigint, d: bigint = 1n): Frac {
   return { n: (sign * n) / g, d: (sign * d) / g };
 }
 
+const SHARE_WEIGHT_RE = /^\d{1,4}(\.\d{1,4})?$/;
+
+export function isValidShareWeight(weight: string | number): boolean {
+  if (typeof weight === "number" && !Number.isFinite(weight)) return false;
+  const s = String(weight).trim();
+  if (!SHARE_WEIGHT_RE.test(s)) return false;
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0;
+}
+
 function parseWeightToFrac(weight: string | number): Frac {
   const s = String(weight).trim();
-  if (!/^-?\d+(\.\d+)?$/.test(s)) return frac(0n);
+  if (!SHARE_WEIGHT_RE.test(s)) return frac(0n);
   const [intPart, decPart = ""] = s.split(".");
   const scale = 10n ** BigInt(decPart.length);
   const combined = BigInt(intPart + decPart);

@@ -16,6 +16,9 @@ import {
 import { DailyScanQuotaError, extractReceiptWithCache } from "./ocr";
 import type { BillRow, Env } from "./types";
 
+const TELEGRAM_API_TIMEOUT_MS = 10_000;
+const MAX_TELEGRAM_FILE_BYTES = 8 * 1024 * 1024; // 8 MB
+
 async function tgApi<T = unknown>(
   botToken: string,
   method: string,
@@ -24,24 +27,44 @@ async function tgApi<T = unknown>(
   const resp = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(TELEGRAM_API_TIMEOUT_MS),
     body: JSON.stringify(payload),
   });
-  const json = (await resp.json()) as { ok: boolean; result?: T; description?: string };
-  if (!json.ok) {
-    throw new Error(json.description || `Telegram API ${method} failed`);
+  let json: { ok?: boolean; result?: T; description?: string };
+  try {
+    json = (await resp.json()) as { ok?: boolean; result?: T; description?: string };
+  } catch {
+    throw new Error(`Telegram API ${method} returned non-JSON (HTTP ${resp.status})`);
+  }
+  if (!resp.ok || !json.ok) {
+    throw new Error(json.description || `Telegram API ${method} failed (HTTP ${resp.status})`);
   }
   return json.result as T;
 }
 
 async function downloadTelegramFile(botToken: string, fileId: string): Promise<Uint8Array> {
-  const fileInfo = await tgApi<{ file_path?: string }>(botToken, "getFile", { file_id: fileId });
+  const fileInfo = await tgApi<{ file_path?: string; file_size?: number }>(botToken, "getFile", {
+    file_id: fileId,
+  });
   if (!fileInfo?.file_path) throw new Error("Telegram getFile returned no file_path");
+  if (typeof fileInfo.file_size === "number" && fileInfo.file_size > MAX_TELEGRAM_FILE_BYTES) {
+    throw new Error("Telegram file exceeds 8 MB limit");
+  }
 
   const fileResp = await fetch(
     `https://api.telegram.org/file/bot${botToken}/${fileInfo.file_path}`,
+    { signal: AbortSignal.timeout(TELEGRAM_API_TIMEOUT_MS) },
   );
   if (!fileResp.ok) throw new Error(`Failed to download Telegram file (${fileResp.status})`);
-  return new Uint8Array(await fileResp.arrayBuffer());
+  const contentLength = Number(fileResp.headers.get("content-length") || "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_TELEGRAM_FILE_BYTES) {
+    throw new Error("Telegram file exceeds 8 MB limit");
+  }
+  const bytes = new Uint8Array(await fileResp.arrayBuffer());
+  if (bytes.byteLength > MAX_TELEGRAM_FILE_BYTES) {
+    throw new Error("Telegram file exceeds 8 MB limit");
+  }
+  return bytes;
 }
 
 export async function postBillSummaryToTelegram(env: Env, billId: string) {
@@ -223,11 +246,20 @@ interface TelegramUpdate {
   };
   chosen_inline_result?: {
     result_id: string;
+    from?: { id: number; first_name?: string; username?: string };
     inline_message_id?: string;
   };
 }
 
 export async function handleTelegramUpdate(env: Env, update: TelegramUpdate): Promise<void> {
+  try {
+    await processTelegramUpdate(env, update);
+  } catch (err) {
+    console.error("[Telegram] Unhandled webhook update error:", err instanceof Error ? err.message : "unknown");
+  }
+}
+
+async function processTelegramUpdate(env: Env, update: TelegramUpdate): Promise<void> {
   // 1. /start command
   if (update.message?.text?.startsWith("/start")) {
     const chatId = update.message.chat.id;
@@ -322,11 +354,15 @@ export async function handleTelegramUpdate(env: Env, update: TelegramUpdate): Pr
         err instanceof DailyScanQuotaError
           ? `⏳ ${err.message}`
           : "⚠️ Couldn't read the receipt right now. Please try again in a moment.";
-      await tgApi(env.BOT_TOKEN, "editMessageText", {
-        chat_id: chatId,
-        message_id: statusMsg.message_id,
-        text: msg,
-      });
+      try {
+        await tgApi(env.BOT_TOKEN, "editMessageText", {
+          chat_id: chatId,
+          message_id: statusMsg.message_id,
+          text: msg,
+        });
+      } catch {
+        // Non-fatal if status message was deleted
+      }
     }
     return;
   }
@@ -392,17 +428,17 @@ export async function handleTelegramUpdate(env: Env, update: TelegramUpdate): Pr
     return;
   }
 
-  // 4. Chosen inline result -> save inline_message_id
-  if (update.chosen_inline_result?.inline_message_id) {
-    const { result_id, inline_message_id } = update.chosen_inline_result;
+  // 4. Chosen inline result -> save inline_message_id (host only)
+  if (update.chosen_inline_result?.inline_message_id && update.chosen_inline_result.from?.id) {
+    const { result_id, inline_message_id, from } = update.chosen_inline_result;
     if (result_id.startsWith("bill_")) {
       const billId = result_id.slice("bill_".length).trim();
       await env.DB.prepare(
         `UPDATE bills
          SET inline_message_id = ?, status = CASE WHEN status = 'draft' THEN 'claiming' ELSE status END
-         WHERE id = ?`,
+         WHERE id = ? AND host_telegram_id = ?`,
       )
-        .bind(inline_message_id, billId)
+        .bind(inline_message_id, billId, from.id)
         .run();
     }
   }

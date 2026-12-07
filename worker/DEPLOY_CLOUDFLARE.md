@@ -11,7 +11,7 @@ npm install
 npx wrangler login
 npx wrangler d1 create jekluy-db
 ```
-Copy the `database_id` printed by Wrangler and paste it into `worker/wrangler.toml` (replacing `00000000-0000-0000-0000-000000000000`).
+Copy the `database_id` printed by Wrangler and set it in `worker/wrangler.toml` (which is already preconfigured with `DAILY_SCAN_LIMIT = "10"` and `ZAI_MODEL = "glm-4.6v-flash"`).
 
 Initialize the database tables on Cloudflare:
 ```powershell
@@ -27,6 +27,7 @@ npx wrangler secret put BOT_TOKEN
 npx wrangler secret put WEBHOOK_SECRET
 npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put OPENROUTER_API_KEY
+npx wrangler secret put ZAI_API_KEY
 npx wrangler secret put MINIAPP_URL        # Paste your Cloudflare Pages URL after Step 3
 ```
 

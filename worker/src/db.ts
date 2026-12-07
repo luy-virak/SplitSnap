@@ -80,36 +80,20 @@ export function toUserPublic(
 }
 
 export async function upsertUser(db: D1Database, tg: TelegramUserData): Promise<UserRow> {
-  const existing = await db
-    .prepare("SELECT * FROM users WHERE telegram_id = ?")
-    .bind(tg.id)
+  const row = await db
+    .prepare(
+      `INSERT INTO users (telegram_id, username, first_name, avatar_url)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(telegram_id) DO UPDATE SET
+         username = excluded.username,
+         first_name = COALESCE(NULLIF(excluded.first_name, ''), users.first_name),
+         avatar_url = COALESCE(excluded.avatar_url, users.avatar_url)
+       RETURNING *`,
+    )
+    .bind(tg.id, tg.username ?? null, tg.first_name || "", tg.photo_url ?? null)
     .first<UserRow>();
 
-  if (!existing) {
-    await db
-      .prepare(
-        "INSERT INTO users (telegram_id, username, first_name, avatar_url) VALUES (?, ?, ?, ?)",
-      )
-      .bind(tg.id, tg.username ?? null, tg.first_name || "", tg.photo_url ?? null)
-      .run();
-  } else {
-    await db
-      .prepare(
-        "UPDATE users SET username = ?, first_name = ?, avatar_url = COALESCE(?, avatar_url) WHERE telegram_id = ?",
-      )
-      .bind(
-        tg.username ?? null,
-        tg.first_name || existing.first_name,
-        tg.photo_url ?? null,
-        tg.id,
-      )
-      .run();
-  }
-
-  return (await db
-    .prepare("SELECT * FROM users WHERE telegram_id = ?")
-    .bind(tg.id)
-    .first<UserRow>())!;
+  return row!;
 }
 
 const MAX_D1_MEDIA_BYTES = 850 * 1024; // Stay safely under Cloudflare D1's 1 MB SQL/BLOB limit
@@ -144,6 +128,21 @@ export async function saveMedia(
     return `/uploads/${key}`;
   } catch {
     return null;
+  }
+}
+
+export async function deleteMediaByUrl(env: Env, mediaUrl: string | null | undefined): Promise<void> {
+  if (!mediaUrl || !mediaUrl.startsWith("/uploads/")) return;
+  const key = mediaUrl.slice("/uploads/".length);
+  if (!key || key.includes("..")) return;
+  try {
+    if (env.MEDIA_BUCKET) {
+      await env.MEDIA_BUCKET.delete(key);
+    } else {
+      await env.DB.prepare("DELETE FROM media_files WHERE key = ?").bind(key).run();
+    }
+  } catch {
+    // Non-fatal media cleanup failure
   }
 }
 
@@ -429,12 +428,14 @@ export async function buildBillDetail(
   const usersById = new Map<number, UserPublic>();
   if (hostRow) usersById.set(hostRow.telegram_id, toUserPublic(hostRow));
   const missingIds = Array.from(userIds).filter((id) => !usersById.has(id));
-  if (missingIds.length > 0) {
-    const placeholders = missingIds.map(() => "?").join(",");
+  const CHUNK_SIZE = 50; // Stay safely under D1's 100 bound-parameter limit
+  for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
+    const chunk = missingIds.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => "?").join(",");
     const uRes = await env.DB.prepare(
       `SELECT * FROM users WHERE telegram_id IN (${placeholders})`,
     )
-      .bind(...missingIds)
+      .bind(...chunk)
       .all<UserRow>();
     for (const u of uRes.results ?? []) {
       usersById.set(u.telegram_id, toUserPublic(u));
@@ -635,18 +636,7 @@ export async function deleteBillById(
     env.DB.prepare("DELETE FROM bills WHERE id = ?").bind(billId),
   ]);
 
-  if (mediaUrl && mediaUrl.startsWith("/uploads/")) {
-    const key = mediaUrl.slice("/uploads/".length);
-    try {
-      if (env.MEDIA_BUCKET) {
-        await env.MEDIA_BUCKET.delete(key);
-      } else {
-        await env.DB.prepare("DELETE FROM media_files WHERE key = ?").bind(key).run();
-      }
-    } catch {
-      // Non-fatal media cleanup failure
-    }
-  }
+  await deleteMediaByUrl(env, mediaUrl);
 }
 
 export async function pruneExcessBillsForHost(
@@ -703,6 +693,24 @@ export async function deleteBillForUser(
 
 export async function purgeExpiredData(env: Env, retentionDays = 30): Promise<void> {
   const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+
+  if (env.MEDIA_BUCKET) {
+    try {
+      const expiredMedia = await env.DB.prepare(
+        "SELECT receipt_image_url FROM bills WHERE created_at < ? AND receipt_image_url LIKE '/uploads/%'",
+      )
+        .bind(cutoffIso)
+        .all<{ receipt_image_url: string }>();
+      const keys = (expiredMedia.results ?? [])
+        .map((r) => r.receipt_image_url.slice("/uploads/".length))
+        .filter((k) => k && !k.includes(".."));
+      if (keys.length > 0) {
+        await env.MEDIA_BUCKET.delete(keys);
+      }
+    } catch {
+      // Non-fatal R2 cleanup failure
+    }
+  }
 
   await env.DB.batch([
     env.DB.prepare(

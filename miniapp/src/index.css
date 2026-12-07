@@ -22,6 +22,7 @@
   --ss-success-text: #005320;
   --ss-amber-tint: #FEF3C7;
   --ss-amber-text: #92400E;
+  --color-danger-rgb: 229 57 53;
 }
 
 :root[data-theme="dark"] {
@@ -35,6 +36,7 @@
   --ss-success-text: #86EFAC;
   --ss-amber-tint: rgba(217, 119, 6, 0.22);
   --ss-amber-text: #FCD34D;
+  --color-danger-rgb: 255 92 92;
 }
 
 @layer base {

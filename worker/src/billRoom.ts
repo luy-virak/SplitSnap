@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import type { BillDetailPayload } from "./db";
+import { buildBillDetail, type BillDetailPayload } from "./db";
+import { decodeUtf8Base64 } from "./formatters";
 import type { Env, UserPublic } from "./types";
 
 interface SocketAttachment {
@@ -12,9 +13,10 @@ interface SocketAttachment {
  * Uses WebSocket Hibernation API so idle rooms cost $0 and stay globally consistent.
  */
 export class BillRoom extends DurableObject<Env> {
-  private getActiveUsers(): UserPublic[] {
+  private getActiveUsers(exclude?: WebSocket): UserPublic[] {
     const unique = new Map<number, UserPublic>();
     for (const ws of this.ctx.getWebSockets()) {
+      if (exclude && ws === exclude) continue;
       const att = ws.deserializeAttachment() as SocketAttachment | null;
       if (att?.user) {
         unique.set(att.user.telegram_id, att.user);
@@ -23,9 +25,10 @@ export class BillRoom extends DurableObject<Env> {
     return Array.from(unique.values());
   }
 
-  private broadcastPayload(payload: unknown): void {
+  private broadcastPayload(payload: unknown, exclude?: WebSocket): void {
     const text = JSON.stringify(payload);
     for (const ws of this.ctx.getWebSockets()) {
+      if (exclude && ws === exclude) continue;
       try {
         ws.send(text);
       } catch {
@@ -35,6 +38,23 @@ export class BillRoom extends DurableObject<Env> {
           // ignore
         }
       }
+    }
+  }
+
+  private async broadcastDeparture(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as SocketAttachment | null;
+    if (!att?.billId) return;
+    const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
+    if (remaining.length === 0) return;
+
+    const activeUsers = this.getActiveUsers(ws);
+    try {
+      const bill = await buildBillDetail(this.env, att.billId, { activeUsers });
+      if (bill) {
+        this.broadcastPayload({ event: "presence", bill }, ws);
+      }
+    } catch {
+      // Non-fatal on departure
     }
   }
 
@@ -63,29 +83,36 @@ export class BillRoom extends DurableObject<Env> {
       return Response.json({ ok: true, active_count: activeUsers.length });
     }
 
+    if (url.pathname === "/close-all" && request.method === "POST") {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4404, "Bill deleted");
+        } catch {
+          // ignore
+        }
+      }
+      return Response.json({ ok: true });
+    }
+
     if (url.pathname === "/connect" && request.headers.get("Upgrade") === "websocket") {
-      const userHeader = request.headers.get("X-User-Json");
-      const billHeader = request.headers.get("X-Bill-Json");
-      if (!userHeader || !billHeader) {
+      const userB64 = request.headers.get("X-User-B64");
+      const billId = request.headers.get("X-Bill-Id");
+      if (!userB64 || !billId) {
         return new Response("Missing room headers", { status: 400 });
       }
 
-      const user = JSON.parse(userHeader) as UserPublic;
-      const bill = JSON.parse(billHeader) as BillDetailPayload;
+      let user: UserPublic;
+      try {
+        user = JSON.parse(decodeUtf8Base64(userB64)) as UserPublic;
+      } catch {
+        return new Response("Invalid user header", { status: 400 });
+      }
 
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
 
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ user, billId: bill.id } satisfies SocketAttachment);
-
-      const activeUsers = this.getActiveUsers();
-      const enriched: BillDetailPayload = {
-        ...bill,
-        active_users: activeUsers,
-        active_count: activeUsers.length,
-      };
-      this.broadcastPayload({ event: "presence", bill: enriched });
+      server.serializeAttachment({ user, billId } satisfies SocketAttachment);
 
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -105,6 +132,16 @@ export class BillRoom extends DurableObject<Env> {
     } catch {
       // ignore
     }
+    await this.broadcastDeparture(ws);
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    try {
+      ws.close(1011, "WebSocket error");
+    } catch {
+      // ignore
+    }
+    await this.broadcastDeparture(ws);
   }
 }
 
@@ -135,5 +172,14 @@ export async function broadcastBillUpdate(
     });
   } catch {
     // Non-fatal if no clients connected
+  }
+}
+
+export async function closeBillRoom(env: Env, billId: string): Promise<void> {
+  try {
+    const stub = env.BILL_ROOM.get(env.BILL_ROOM.idFromName(billId));
+    await stub.fetch("https://room/close-all", { method: "POST" });
+  } catch {
+    // Non-fatal
   }
 }

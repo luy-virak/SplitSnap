@@ -63,52 +63,6 @@ const GEMINI_RESPONSE_SCHEMA = {
   ],
 };
 
-const OPENROUTER_JSON_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    raw_lines: { type: "array", items: { type: "string" } },
-    merchant_name: { type: ["string", "null"] },
-    receipt_date: { type: ["string", "null"] },
-    currency_code: { type: "string" },
-    items: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          name: { type: "string" },
-          quantity: { type: "integer" },
-          unit_price_minor: { type: "integer" },
-          total_price_minor: { type: "integer" },
-        },
-        required: ["name", "quantity", "unit_price_minor", "total_price_minor"],
-      },
-    },
-    subtotal_minor: { type: "integer" },
-    tax_minor: { type: "integer" },
-    service_charge_minor: { type: "integer" },
-    discount_minor: { type: "integer" },
-    grand_total_minor: { type: "integer" },
-    confidence_score: { type: "number" },
-    low_confidence_fields: { type: "array", items: { type: "string" } },
-  },
-  required: [
-    "raw_lines",
-    "merchant_name",
-    "receipt_date",
-    "currency_code",
-    "items",
-    "subtotal_minor",
-    "tax_minor",
-    "service_charge_minor",
-    "discount_minor",
-    "grand_total_minor",
-    "confidence_score",
-    "low_confidence_fields",
-  ],
-};
-
 export class DailyScanQuotaError extends Error {
   constructor(message: string) {
     super(message);
@@ -200,11 +154,14 @@ async function callGemini(
   const model = modelOverride || env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model,
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  )}:generateContent`;
 
   const resp = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
     signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       contents: [
@@ -364,54 +321,74 @@ function sleep(ms: number): Promise<void> {
 }
 
 const GEMINI_BACKUP_MODEL = "gemini-3.1-flash-lite";
+const OCR_TOTAL_BUDGET_MS = 24_000;
+const OCR_MIN_ATTEMPT_MS = 2_000;
+
+function remainingTimeout(deadlineMs: number, maxStepMs: number): number | null {
+  const remaining = deadlineMs - Date.now();
+  if (remaining < OCR_MIN_ATTEMPT_MS) return null;
+  return Math.min(maxStepMs, remaining);
+}
 
 async function runWithProviderFailover(
   env: Env,
   bytes: Uint8Array,
   mimeType: string,
   prompt: string,
-  timeoutMs = 18_000,
+  budgetMs = OCR_TOTAL_BUDGET_MS,
 ): Promise<OCRReceiptResult> {
   const errors: string[] = [];
+  const deadlineMs = Date.now() + budgetMs;
 
   if (env.GEMINI_API_KEY?.trim()) {
     const primaryModel = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    try {
-      return await callGemini(env, bytes, mimeType, prompt, timeoutMs, primaryModel);
-    } catch (err) {
-      const msg = String(err);
-      errors.push(`Gemini(${primaryModel}): ${msg}`);
-      // Brief 800ms backoff retry on transient 503/high-demand spikes
-      if (msg.includes("503") || msg.toLowerCase().includes("high demand")) {
-        await sleep(800);
-        try {
-          return await callGemini(env, bytes, mimeType, prompt, 12_000, primaryModel);
-        } catch (retryErr) {
-          errors.push(`Gemini(${primaryModel} retry): ${String(retryErr)}`);
+    const t1 = remainingTimeout(deadlineMs, 14_000);
+    if (t1) {
+      try {
+        return await callGemini(env, bytes, mimeType, prompt, t1, primaryModel);
+      } catch (err) {
+        const msg = String(err);
+        errors.push(`Gemini(${primaryModel}): ${msg}`);
+        // Brief 800ms backoff retry on transient 503/high-demand spikes
+        if (msg.includes("503") || msg.toLowerCase().includes("high demand")) {
+          if (deadlineMs - Date.now() > 3_000) {
+            await sleep(800);
+            const tRetry = remainingTimeout(deadlineMs, 9_000);
+            if (tRetry) {
+              try {
+                return await callGemini(env, bytes, mimeType, prompt, tRetry, primaryModel);
+              } catch (retryErr) {
+                errors.push(`Gemini(${primaryModel} retry): ${String(retryErr)}`);
+              }
+            }
+          }
         }
-      }
-      // Try alternate Gemini model pool (still with strict responseSchema)
-      if (primaryModel !== GEMINI_BACKUP_MODEL) {
-        try {
-          return await callGemini(env, bytes, mimeType, prompt, 12_000, GEMINI_BACKUP_MODEL);
-        } catch (backupErr) {
-          errors.push(`Gemini(${GEMINI_BACKUP_MODEL}): ${String(backupErr)}`);
+        // Try alternate Gemini model pool (still with strict responseSchema)
+        const tBackup = remainingTimeout(deadlineMs, 9_000);
+        if (primaryModel !== GEMINI_BACKUP_MODEL && tBackup) {
+          try {
+            return await callGemini(env, bytes, mimeType, prompt, tBackup, GEMINI_BACKUP_MODEL);
+          } catch (backupErr) {
+            errors.push(`Gemini(${GEMINI_BACKUP_MODEL}): ${String(backupErr)}`);
+          }
         }
       }
     }
   }
 
-  if (env.OPENROUTER_API_KEY?.trim()) {
+  const tOr = remainingTimeout(deadlineMs, 10_000);
+  if (env.OPENROUTER_API_KEY?.trim() && tOr) {
     try {
-      return await callOpenRouter(env, bytes, mimeType, prompt, 14_000);
+      return await callOpenRouter(env, bytes, mimeType, prompt, tOr);
     } catch (err) {
       errors.push(`OpenRouter: ${String(err)}`);
     }
   }
 
-  if (env.ZAI_API_KEY?.trim()) {
+  const tZai = remainingTimeout(deadlineMs, 10_000);
+  if (env.ZAI_API_KEY?.trim() && tZai) {
     try {
-      return await callZai(env, bytes, mimeType, prompt, 14_000);
+      return await callZai(env, bytes, mimeType, prompt, tZai);
     } catch (err) {
       errors.push(`Z.ai: ${String(err)}`);
     }
@@ -454,172 +431,124 @@ export async function extractReceiptWithCache(
     .first<{ result_json: string }>();
 
   if (cached?.result_json) {
-    return { result: coerceAndNormalizeOcr(JSON.parse(cached.result_json)), fromCache: true };
+    try {
+      return { result: coerceAndNormalizeOcr(JSON.parse(cached.result_json)), fromCache: true };
+    } catch {
+      // Corrupted cache entry — fall through to live OCR
+    }
   }
 
   const today = new Date().toISOString().slice(0, 10);
   const limit = Number.parseInt(env.DAILY_SCAN_LIMIT || "10", 10) || 10;
-  const currentCount = user.last_scan_date === today ? user.daily_scan_count : 0;
 
-  if (currentCount >= limit) {
+  // Atomically reserve a daily scan slot before invoking external OCR providers
+  const reserveRes = await env.DB.prepare(
+    `UPDATE users
+     SET daily_scan_count = CASE WHEN last_scan_date = ? THEN daily_scan_count + 1 ELSE 1 END,
+         last_scan_date = ?
+     WHERE telegram_id = ?
+       AND (last_scan_date IS NULL OR last_scan_date != ? OR daily_scan_count < ?)`,
+  )
+    .bind(today, today, user.telegram_id, today, limit)
+    .run();
+
+  if ((reserveRes.meta.changes ?? 0) === 0) {
     throw new DailyScanQuotaError(
       `Daily live scan limit reached (${limit} scans/day). Scan again tomorrow.`,
     );
   }
 
-  // Pass 1: High-resolution transcribe-before-parse extraction + Khmer canonical normalization
-  const t0 = Date.now();
-  let best = await runWithProviderFailover(env, bytes, mimeType, RECEIPT_OCR_SYSTEM_PROMPT, 18_000);
-  const pass1Ms = Date.now() - t0;
-  let bestReport = validateOcrReceipt(best);
+  let best: OCRReceiptResult;
+  try {
+    // Pass 1: High-resolution transcribe-before-parse extraction + Khmer canonical normalization
+    const t0 = Date.now();
+    best = await runWithProviderFailover(
+      env,
+      bytes,
+      mimeType,
+      RECEIPT_OCR_SYSTEM_PROMPT,
+      OCR_TOTAL_BUDGET_MS,
+    );
+    const pass1Ms = Date.now() - t0;
+    let bestReport = validateOcrReceipt(best);
 
-  // Pass 2: One targeted verification retry with model escalation (stronger Gemini or OpenRouter second opinion)
-  if (bestReport.needs_retry && pass1Ms < 9_000) {
-    const correctionPrompt = buildCorrectionPrompt(best, bestReport);
-    try {
-      let retry: OCRReceiptResult;
-      if (env.GEMINI_ESCALATION_MODEL?.trim()) {
-        retry = await callGemini(
-          env,
-          bytes,
-          mimeType,
-          correctionPrompt,
-          10_000,
-          env.GEMINI_ESCALATION_MODEL.trim(),
-        );
-      } else if (env.OPENROUTER_API_KEY) {
-        try {
-          retry = await callOpenRouter(env, bytes, mimeType, correctionPrompt, 10_000);
-        } catch {
-          retry = await callGemini(env, bytes, mimeType, correctionPrompt, 10_000);
+    // Pass 2: One targeted verification retry with model escalation (only if well within 24s budget)
+    const pass2Budget = Math.min(8_000, OCR_TOTAL_BUDGET_MS - pass1Ms);
+    if (bestReport.needs_retry && pass1Ms < 9_000 && pass2Budget >= 3_000) {
+      const correctionPrompt = buildCorrectionPrompt(best, bestReport);
+      try {
+        let retry: OCRReceiptResult;
+        if (env.GEMINI_ESCALATION_MODEL?.trim()) {
+          retry = await callGemini(
+            env,
+            bytes,
+            mimeType,
+            correctionPrompt,
+            pass2Budget,
+            env.GEMINI_ESCALATION_MODEL.trim(),
+          );
+        } else if (env.OPENROUTER_API_KEY?.trim()) {
+          try {
+            retry = await callOpenRouter(env, bytes, mimeType, correctionPrompt, pass2Budget);
+          } catch {
+            retry = await callGemini(env, bytes, mimeType, correctionPrompt, pass2Budget);
+          }
+        } else {
+          retry = await callGemini(env, bytes, mimeType, correctionPrompt, pass2Budget);
         }
-      } else {
-        retry = await callGemini(env, bytes, mimeType, correctionPrompt, 10_000);
-      }
 
-      const retryReport = validateOcrReceipt(retry);
-      if (isBetterCandidate(retry, retryReport, best, bestReport)) {
-        best = retry;
-        bestReport = retryReport;
+        const retryReport = validateOcrReceipt(retry);
+        if (isBetterCandidate(retry, retryReport, best, bestReport)) {
+          best = retry;
+          bestReport = retryReport;
+        }
+      } catch {
+        // Retain Pass 1 result if retry fails or times out
       }
-    } catch {
-      // Retain Pass 1 result if retry fails or times out
     }
+  } catch (err) {
+    // Roll back reserved daily scan quota on live OCR failure
+    try {
+      await env.DB.prepare(
+        "UPDATE users SET daily_scan_count = MAX(0, daily_scan_count - 1) WHERE telegram_id = ? AND last_scan_date = ?",
+      )
+        .bind(user.telegram_id, today)
+        .run();
+    } catch {
+      // Non-fatal rollback failure
+    }
+    throw err;
   }
 
   // Apply learned Merchant Menu Memory corrections ($0 active learning)
   best = await applyMerchantMenuCorrections(env.DB, best);
 
-  await env.DB.batch([
-    env.DB.prepare(
-      "UPDATE users SET daily_scan_count = ?, last_scan_date = ? WHERE telegram_id = ?",
-    ).bind(currentCount + 1, today, user.telegram_id),
-    env.DB.prepare(
-      "INSERT OR REPLACE INTO ocr_cache (sha256, result_json, created_at) VALUES (?, ?, ?)",
-    ).bind(hash, JSON.stringify(best), new Date().toISOString()),
-  ]);
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO ocr_cache (sha256, result_json, created_at) VALUES (?, ?, ?)",
+  )
+    .bind(hash, JSON.stringify(best), new Date().toISOString())
+    .run();
 
   return { result: best, fromCache: false };
 }
 
-export interface AiProbeDetail {
-  status: "ready" | "high_load";
-  providers: Record<string, string>;
-}
-
-export async function probeAiAvailabilityDetailed(env: Env): Promise<AiProbeDetail> {
-  const timeoutMs = 5_000;
-  const providers: Record<string, string> = {};
-  let configuredAny = false;
-  let anyReady = false;
-
-  const geminiKey = env.GEMINI_API_KEY?.trim();
-  if (geminiKey) {
-    configuredAny = true;
-    const t0 = Date.now();
-    try {
-      const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model,
-      )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: "OK" }] }],
-          generationConfig: { maxOutputTokens: 1, temperature: 0 },
-        }),
-      });
-      providers.gemini = `HTTP ${resp.status} (${Date.now() - t0}ms)`;
-      if (resp.ok) anyReady = true;
-    } catch (err) {
-      providers.gemini = `${err instanceof Error ? err.name : "ERR"} (${Date.now() - t0}ms)`;
-    }
-  } else {
-    providers.gemini = "not_configured";
+async function probeProvider(
+  url: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<boolean> {
+  try {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify(body),
+    });
+    return resp.ok;
+  } catch {
+    return false;
   }
-
-  const orKey = env.OPENROUTER_API_KEY?.trim();
-  if (orKey) {
-    configuredAny = true;
-    const t0 = Date.now();
-    try {
-      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${orKey}`,
-          "Content-Type": "application/json",
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          model: env.OPENROUTER_MODEL || "openrouter/free",
-          max_tokens: 1,
-          temperature: 0,
-          messages: [{ role: "user", content: "OK" }],
-        }),
-      });
-      providers.openrouter = `HTTP ${resp.status} (${Date.now() - t0}ms)`;
-      if (resp.ok) anyReady = true;
-    } catch (err) {
-      providers.openrouter = `${err instanceof Error ? err.name : "ERR"} (${Date.now() - t0}ms)`;
-    }
-  } else {
-    providers.openrouter = "not_configured";
-  }
-
-  const zaiKey = env.ZAI_API_KEY?.trim();
-  if (zaiKey) {
-    configuredAny = true;
-    const t0 = Date.now();
-    try {
-      const resp = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${zaiKey}`,
-          "Content-Type": "application/json",
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          model: env.ZAI_MODEL || "glm-4.6v-flash",
-          max_tokens: 1,
-          temperature: 0,
-          messages: [{ role: "user", content: "OK" }],
-        }),
-      });
-      providers.zai = `HTTP ${resp.status} (${Date.now() - t0}ms)`;
-      if (resp.ok) anyReady = true;
-    } catch (err) {
-      providers.zai = `${err instanceof Error ? err.name : "ERR"} (${Date.now() - t0}ms)`;
-    }
-  } else {
-    providers.zai = "not_configured";
-  }
-
-  return {
-    status: !configuredAny || anyReady ? "ready" : "high_load",
-    providers,
-  };
 }
 
 export async function probeAiAvailability(env: Env): Promise<"ready" | "high_load"> {
@@ -629,72 +558,51 @@ export async function probeAiAvailability(env: Env): Promise<"ready" | "high_loa
   const geminiKey = env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
     configuredAny = true;
-    try {
-      const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model,
-      )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: "OK" }] }],
-          generationConfig: { maxOutputTokens: 1, temperature: 0 },
-        }),
-      });
-      if (resp.ok) return "ready";
-    } catch {
-      // Fall through to backup providers
-    }
+    const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const ok = await probeProvider(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+      {
+        contents: [{ role: "user", parts: [{ text: "OK" }] }],
+        generationConfig: { maxOutputTokens: 1, temperature: 0 },
+      },
+      timeoutMs,
+    );
+    if (ok) return "ready";
   }
 
   const orKey = env.OPENROUTER_API_KEY?.trim();
   if (orKey) {
     configuredAny = true;
-    try {
-      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${orKey}`,
-          "Content-Type": "application/json",
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          model: env.OPENROUTER_MODEL || "openrouter/free",
-          max_tokens: 1,
-          temperature: 0,
-          messages: [{ role: "user", content: "OK" }],
-        }),
-      });
-      if (resp.ok) return "ready";
-    } catch {
-      // Fall through to Z.ai
-    }
+    const ok = await probeProvider(
+      "https://openrouter.ai/api/v1/chat/completions",
+      { Authorization: `Bearer ${orKey}`, "Content-Type": "application/json" },
+      {
+        model: env.OPENROUTER_MODEL || "openrouter/free",
+        max_tokens: 1,
+        temperature: 0,
+        messages: [{ role: "user", content: "OK" }],
+      },
+      timeoutMs,
+    );
+    if (ok) return "ready";
   }
 
   const zaiKey = env.ZAI_API_KEY?.trim();
   if (zaiKey) {
     configuredAny = true;
-    try {
-      const resp = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${zaiKey}`,
-          "Content-Type": "application/json",
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          model: env.ZAI_MODEL || "glm-4.6v-flash",
-          max_tokens: 1,
-          temperature: 0,
-          messages: [{ role: "user", content: "OK" }],
-        }),
-      });
-      if (resp.ok) return "ready";
-    } catch {
-      // All providers busy/unavailable
-    }
+    const ok = await probeProvider(
+      "https://api.z.ai/api/paas/v4/chat/completions",
+      { Authorization: `Bearer ${zaiKey}`, "Content-Type": "application/json" },
+      {
+        model: env.ZAI_MODEL || "glm-4.6v-flash",
+        max_tokens: 1,
+        temperature: 0,
+        messages: [{ role: "user", content: "OK" }],
+      },
+      timeoutMs,
+    );
+    if (ok) return "ready";
   }
 
   return configuredAny ? "high_load" : "ready";

@@ -429,8 +429,10 @@ export function ReviewReceiptView({
             const nextDiscount =
               feeSheet.field === "discount_minor" ? amountMinor : bill.discount_minor;
             if (bill.math_mismatch_minor === 0) {
-              patch.grand_total_minor =
-                bill.settlement.items_sum_minor + nextService + nextTax - nextDiscount;
+              patch.grand_total_minor = Math.max(
+                0,
+                bill.settlement.items_sum_minor + nextService + nextTax - nextDiscount,
+              );
             }
           }
           await onUpdateBill(patch);

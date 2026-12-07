@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Moon, Sun, Wrench } from "lucide-react";
+import { ArrowLeft, Moon, ReceiptText, Send, Sun, Wrench } from "lucide-react";
 import { PostSummarySheet } from "./components/PostSummarySheet";
 import { ScanningOverlay } from "./components/ScanningOverlay";
 import { ShareBillSheet } from "./components/ShareBillSheet";
@@ -28,6 +28,7 @@ export function App() {
   const [activeBill, setActiveBill] = useState<BillDetail | null>(null);
 
   const [loadingBills, setLoadingBills] = useState(true);
+  const [homeLoadError, setHomeLoadError] = useState(false);
   const [loadingBillDetail, setLoadingBillDetail] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [uploadingQr, setUploadingQr] = useState(false);
@@ -87,11 +88,13 @@ export function App() {
 
   const refreshHome = useCallback(async () => {
     setLoadingBills(true);
+    setHomeLoadError(false);
     try {
       const [me, list] = await Promise.all([api.getMe(), api.listBills()]);
       setUser(me);
       setBills(list);
     } catch (err) {
+      setHomeLoadError(true);
       handleError(err, "Could not connect to JekLuy backend");
     } finally {
       setLoadingBills(false);
@@ -117,16 +120,23 @@ export function App() {
       } catch (err) {
         handleError(err, "Failed to load bill");
         setRoute({ view: "home" });
+        void refreshHome();
       } finally {
         setLoadingBillDetail(false);
       }
     },
-    [handleError, user],
+    [handleError, refreshHome, user],
   );
+
+  const isBlockedOutsideTelegram = !import.meta.env.DEV && !isInsideTelegram();
 
   // Initialize Telegram WebApp SDK & handle deep links (`start_param`)
   useEffect(() => {
     const cleanupTg = initTelegramWebApp();
+    if (isBlockedOutsideTelegram) {
+      setLoadingBills(false);
+      return cleanupTg;
+    }
 
     const bootstrap = async () => {
       const startParam = getStartParam();
@@ -145,6 +155,7 @@ export function App() {
           setRoute({ view: "claim", billId: demo.id });
         } catch (err) {
           handleError(err, "Could not create demo bill");
+          await refreshHome();
         }
       } else if (startParam && startParam.startsWith("bill_")) {
         const billId = startParam.slice("bill_".length);
@@ -288,6 +299,35 @@ export function App() {
 
   const showDevBanner = isBrowserDevMode();
 
+  if (isBlockedOutsideTelegram) {
+    return (
+      <div className="min-h-screen bg-canvas text-tg-text flex items-center justify-center p-6">
+        <div className="w-full max-w-[360px] bg-card rounded-card border border-divider p-6 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-primary text-primary-fg inline-flex items-center justify-center mx-auto">
+            <ReceiptText className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-[20px] font-bold tracking-[-0.3px] text-tg-text">
+              Open JekLuy in Telegram
+            </h1>
+            <p className="text-[13px] text-tg-hint">
+              JekLuy is a Telegram Mini App. Launch it inside Telegram to snap receipts and split bills with your group.
+            </p>
+          </div>
+          <a
+            href="https://t.me/Jekluy_bot/Jekluy"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-btn bg-primary text-primary-fg text-[15px] font-semibold active:opacity-85"
+          >
+            <Send className="w-4 h-4" />
+            <span>Open in Telegram</span>
+          </a>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-canvas text-tg-text flex justify-center">
       <div className="w-full max-w-[430px] min-h-screen flex flex-col relative">
@@ -370,6 +410,8 @@ export function App() {
               user={user}
               bills={bills}
               loadingBills={loadingBills}
+              loadError={homeLoadError}
+              onRetryLoad={() => void refreshHome()}
               uploadingQr={uploadingQr}
               onScanFile={handleScanFile}
               onUploadQr={handleUploadQr}

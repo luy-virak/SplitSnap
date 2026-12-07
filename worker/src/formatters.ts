@@ -65,3 +65,31 @@ export function generateBillId(size = 12): string {
   }
   return id;
 }
+
+const VALID_BILL_STATUSES = new Set(["draft", "claiming", "settled"]);
+
+export function isValidBillStatus(val: unknown): val is "draft" | "claiming" | "settled" {
+  return typeof val === "string" && VALID_BILL_STATUSES.has(val);
+}
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
+export function encodeUtf8Base64(text: string): string {
+  const bytes = utf8Encoder.encode(text);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export function decodeUtf8Base64(b64: string): string {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return utf8Decoder.decode(bytes);
+}

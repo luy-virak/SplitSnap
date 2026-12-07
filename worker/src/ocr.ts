@@ -195,11 +195,12 @@ async function callGemini(
   timeoutMs = 18_000,
   modelOverride?: string,
 ): Promise<OCRReceiptResult> {
-  if (!env.GEMINI_API_KEY) throw new OCRProviderError("GEMINI_API_KEY is not configured");
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw new OCRProviderError("GEMINI_API_KEY is not configured");
   const model = modelOverride || env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model,
-  )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const resp = await fetch(url, {
     method: "POST",
@@ -243,13 +244,14 @@ async function callOpenRouter(
   prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
   timeoutMs = 18_000,
 ): Promise<OCRReceiptResult> {
-  if (!env.OPENROUTER_API_KEY) throw new OCRProviderError("OPENROUTER_API_KEY is not configured");
+  const apiKey = env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) throw new OCRProviderError("OPENROUTER_API_KEY is not configured");
 
   const dataUrl = `data:${mimeType};base64,${uint8ToBase64(bytes)}`;
   const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
     signal: AbortSignal.timeout(timeoutMs),
@@ -309,7 +311,8 @@ async function callZai(
   prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
   timeoutMs = 18_000,
 ): Promise<OCRReceiptResult> {
-  if (!env.ZAI_API_KEY) throw new OCRProviderError("ZAI_API_KEY is not configured");
+  const apiKey = env.ZAI_API_KEY?.trim();
+  if (!apiKey) throw new OCRProviderError("ZAI_API_KEY is not configured");
 
   const dataUrl = `data:${mimeType};base64,${uint8ToBase64(bytes)}`;
   const zaiPrompt =
@@ -322,7 +325,7 @@ async function callZai(
   const resp = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${env.ZAI_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
     signal: AbortSignal.timeout(timeoutMs),
@@ -494,17 +497,118 @@ export async function extractReceiptWithCache(
   return { result: best, fromCache: false };
 }
 
+export interface AiProbeDetail {
+  status: "ready" | "high_load";
+  providers: Record<string, string>;
+}
+
+export async function probeAiAvailabilityDetailed(env: Env): Promise<AiProbeDetail> {
+  const timeoutMs = 5_000;
+  const providers: Record<string, string> = {};
+  let configuredAny = false;
+  let anyReady = false;
+
+  const geminiKey = env.GEMINI_API_KEY?.trim();
+  if (geminiKey) {
+    configuredAny = true;
+    const t0 = Date.now();
+    try {
+      const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model,
+      )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "OK" }] }],
+          generationConfig: { maxOutputTokens: 1, temperature: 0 },
+        }),
+      });
+      providers.gemini = `HTTP ${resp.status} (${Date.now() - t0}ms)`;
+      if (resp.ok) anyReady = true;
+    } catch (err) {
+      providers.gemini = `${err instanceof Error ? err.name : "ERR"} (${Date.now() - t0}ms)`;
+    }
+  } else {
+    providers.gemini = "not_configured";
+  }
+
+  const orKey = env.OPENROUTER_API_KEY?.trim();
+  if (orKey) {
+    configuredAny = true;
+    const t0 = Date.now();
+    try {
+      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${orKey}`,
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          model: env.OPENROUTER_MODEL || "openrouter/free",
+          max_tokens: 1,
+          temperature: 0,
+          messages: [{ role: "user", content: "OK" }],
+        }),
+      });
+      providers.openrouter = `HTTP ${resp.status} (${Date.now() - t0}ms)`;
+      if (resp.ok) anyReady = true;
+    } catch (err) {
+      providers.openrouter = `${err instanceof Error ? err.name : "ERR"} (${Date.now() - t0}ms)`;
+    }
+  } else {
+    providers.openrouter = "not_configured";
+  }
+
+  const zaiKey = env.ZAI_API_KEY?.trim();
+  if (zaiKey) {
+    configuredAny = true;
+    const t0 = Date.now();
+    try {
+      const resp = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${zaiKey}`,
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          model: env.ZAI_MODEL || "glm-4.6v-flash",
+          max_tokens: 1,
+          temperature: 0,
+          messages: [{ role: "user", content: "OK" }],
+        }),
+      });
+      providers.zai = `HTTP ${resp.status} (${Date.now() - t0}ms)`;
+      if (resp.ok) anyReady = true;
+    } catch (err) {
+      providers.zai = `${err instanceof Error ? err.name : "ERR"} (${Date.now() - t0}ms)`;
+    }
+  } else {
+    providers.zai = "not_configured";
+  }
+
+  return {
+    status: !configuredAny || anyReady ? "ready" : "high_load",
+    providers,
+  };
+}
+
 export async function probeAiAvailability(env: Env): Promise<"ready" | "high_load"> {
-  const timeoutMs = 3_500;
+  const timeoutMs = 5_000;
   let configuredAny = false;
 
-  if (env.GEMINI_API_KEY) {
+  const geminiKey = env.GEMINI_API_KEY?.trim();
+  if (geminiKey) {
     configuredAny = true;
     try {
       const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model,
-      )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+      )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -520,13 +624,14 @@ export async function probeAiAvailability(env: Env): Promise<"ready" | "high_loa
     }
   }
 
-  if (env.OPENROUTER_API_KEY) {
+  const orKey = env.OPENROUTER_API_KEY?.trim();
+  if (orKey) {
     configuredAny = true;
     try {
       const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+          Authorization: `Bearer ${orKey}`,
           "Content-Type": "application/json",
         },
         signal: AbortSignal.timeout(timeoutMs),
@@ -543,13 +648,14 @@ export async function probeAiAvailability(env: Env): Promise<"ready" | "high_loa
     }
   }
 
-  if (env.ZAI_API_KEY) {
+  const zaiKey = env.ZAI_API_KEY?.trim();
+  if (zaiKey) {
     configuredAny = true;
     try {
       const resp = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${env.ZAI_API_KEY}`,
+          Authorization: `Bearer ${zaiKey}`,
           "Content-Type": "application/json",
         },
         signal: AbortSignal.timeout(timeoutMs),

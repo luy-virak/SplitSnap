@@ -23,6 +23,7 @@ import {
   OCRProviderError,
   extractReceiptWithCache,
   probeAiAvailability,
+  probeAiAvailabilityDetailed,
 } from "./ocr";
 import {
   handleTelegramUpdate,
@@ -80,6 +81,12 @@ app.onError((err, c) => {
 
 // Liveness endpoint
 app.get("/health", (c) => c.json({ status: "ok", runtime: "cloudflare-worker" }));
+
+app.get("/health/ai", async (c) => {
+  const detail = await probeAiAvailabilityDetailed(c.env);
+  c.executionCtx.waitUntil(recordAiStatus(c.env.DB, detail.status));
+  return c.json(detail);
+});
 
 // Serve uploaded receipts & payment QRs
 app.get("/uploads/*", async (c) => {

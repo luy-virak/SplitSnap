@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -376,7 +376,7 @@ function SwipeableBillRow({
 }: SwipeableBillRowProps) {
   const badge = STATUS_STYLES[bill.status];
   const [dragOffset, setDragOffset] = useState<number | null>(null);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [armedAutoDelete, setArmedAutoDelete] = useState(false);
   const dragOffsetRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const gestureRef = useRef<{
@@ -384,29 +384,29 @@ function SwipeableBillRow({
     startX: number;
     startY: number;
     baseOffset: number;
+    rowWidth: number;
+    autoDeleteThreshold: number;
     locked: "horizontal" | "vertical" | null;
-    moved: boolean;
+    armed: boolean;
   } | null>(null);
-
-  useEffect(() => {
-    if (!isOpen) {
-      setConfirmingDelete(false);
-    }
-  }, [isOpen]);
 
   const translateX = dragOffset !== null ? dragOffset : isOpen ? -SWIPE_ACTION_WIDTH : 0;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isDeleting) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    const rowWidth = e.currentTarget.offsetWidth || 360;
+    const autoDeleteThreshold = Math.max(150, Math.round(rowWidth * 0.48));
     dragOffsetRef.current = null;
     gestureRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       baseOffset: isOpen ? -SWIPE_ACTION_WIDTH : 0,
+      rowWidth,
+      autoDeleteThreshold,
       locked: null,
-      moved: false,
+      armed: false,
     };
   };
 
@@ -424,7 +424,6 @@ function SwipeableBillRow({
         return;
       }
       g.locked = "horizontal";
-      g.moved = true;
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -433,7 +432,13 @@ function SwipeableBillRow({
     }
 
     if (g.locked !== "horizontal") return;
-    const next = Math.max(-SWIPE_ACTION_WIDTH - 16, Math.min(0, g.baseOffset + dx));
+    const next = Math.max(-g.rowWidth, Math.min(0, g.baseOffset + dx));
+    const nowArmed = -next >= g.autoDeleteThreshold;
+    if (nowArmed !== g.armed) {
+      g.armed = nowArmed;
+      setArmedAutoDelete(nowArmed);
+      triggerHaptic(nowArmed ? "medium" : "light");
+    }
     dragOffsetRef.current = next;
     setDragOffset(next);
   };
@@ -443,16 +448,20 @@ function SwipeableBillRow({
     if (!g || g.pointerId !== e.pointerId) return;
     const wasHorizontal = g.locked === "horizontal";
     const finalX = dragOffsetRef.current ?? g.baseOffset;
+    const shouldAutoDelete = wasHorizontal && -finalX >= g.autoDeleteThreshold;
     gestureRef.current = null;
     dragOffsetRef.current = null;
     setDragOffset(null);
+    setArmedAutoDelete(false);
 
     if (wasHorizontal) {
       suppressClickRef.current = true;
       window.setTimeout(() => {
         suppressClickRef.current = false;
       }, 250);
-      if (finalX <= -(SWIPE_ACTION_WIDTH / 2)) {
+      if (shouldAutoDelete) {
+        void onDelete();
+      } else if (finalX <= -(SWIPE_ACTION_WIDTH / 2)) {
         if (!isOpen) triggerHaptic("light");
         onOpenSwipe();
       } else {
@@ -467,44 +476,35 @@ function SwipeableBillRow({
     gestureRef.current = null;
     dragOffsetRef.current = null;
     setDragOffset(null);
+    setArmedAutoDelete(false);
     if (!isOpen) {
       onCloseSwipe();
     }
   };
 
-  const handleDeleteClick = () => {
-    if (bill.is_host && !confirmingDelete) {
-      triggerHaptic("light");
-      setConfirmingDelete(true);
-      return;
-    }
-    setConfirmingDelete(false);
-    void onDelete();
-  };
-
   const showDeleteTray = translateX < 0 || isOpen;
+  const trayWidth = Math.max(SWIPE_ACTION_WIDTH, Math.ceil(-translateX));
 
   return (
     <div className="relative overflow-hidden bg-card">
       {/* Revealed Delete Action (right side only when swiping left) */}
       <div
-        className={`absolute inset-y-0 right-0 w-[104px] bg-danger flex items-stretch justify-end transition-opacity duration-150 ${
+        style={{ width: `${trayWidth}px` }}
+        className={`absolute inset-y-0 right-0 bg-danger flex items-stretch justify-end ${
           showDeleteTray ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
         <button
           type="button"
           disabled={isDeleting || !showDeleteTray}
-          onClick={handleDeleteClick}
-          className="w-[84px] bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:brightness-90 disabled:opacity-60"
-          aria-label={
-            confirmingDelete
-              ? `Confirm delete ${bill.merchant_name || "receipt"}`
-              : `Delete ${bill.merchant_name || "receipt"}`
-          }
+          onClick={() => void onDelete()}
+          className="w-full min-w-[84px] px-3 bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:brightness-90 disabled:opacity-60"
+          aria-label={`Delete ${bill.merchant_name || "receipt"}`}
         >
-          <Trash2 className="w-4 h-4" />
-          <span>{isDeleting ? "..." : confirmingDelete ? "Confirm?" : "Delete"}</span>
+          <Trash2 className="w-4 h-4 shrink-0" />
+          <span className="whitespace-nowrap">
+            {isDeleting ? "..." : armedAutoDelete ? "Release to delete" : "Delete"}
+          </span>
         </button>
       </div>
 

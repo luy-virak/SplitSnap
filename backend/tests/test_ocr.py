@@ -125,6 +125,44 @@ async def test_ocr_automatic_failover_to_openrouter_on_429() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ocr_automatic_failover_to_zai_when_gemini_and_openrouter_fail() -> None:
+    settings = Settings(
+        GEMINI_API_KEY="fake-gemini",
+        OPENROUTER_API_KEY="fake-openrouter",
+        OPENROUTER_MODEL="openrouter/free",
+        ZAI_API_KEY="fake-zai",
+        ZAI_MODEL="glm-4.6v-flash",
+    )
+    service = OCRService(settings=settings)
+    raw_img = make_test_image_bytes(500, 500, fmt="JPEG")
+
+    with (
+        patch.object(
+            service,
+            "_call_gemini",
+            new=AsyncMock(side_effect=RuntimeError("429 RESOURCE_EXHAUSTED")),
+        ) as mock_gemini,
+        patch.object(
+            service,
+            "_call_openrouter",
+            new=AsyncMock(side_effect=RuntimeError("503 OpenRouter unavailable")),
+        ) as mock_openrouter,
+        patch.object(
+            service,
+            "_call_zai",
+            new=AsyncMock(return_value=SAMPLE_OCR_RESULT),
+        ) as mock_zai,
+    ):
+        result, from_cache = await service.extract_receipt(raw_img)
+
+    assert from_cache is False
+    assert result.merchant_name == "Tube Coffee"
+    assert mock_gemini.await_count == 1
+    assert mock_openrouter.await_count == 1
+    assert mock_zai.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_ocr_enforces_daily_live_scan_quota(db_session: AsyncSession) -> None:
     user = User(telegram_id=5002, first_name="QuotaTester")
     db_session.add(user)

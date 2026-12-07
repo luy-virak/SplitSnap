@@ -13,6 +13,8 @@ export interface Env {
   GEMINI_ESCALATION_MODEL?: string;
   OPENROUTER_API_KEY?: string;
   OPENROUTER_MODEL: string;
+  ZAI_API_KEY?: string;
+  ZAI_MODEL?: string;
   DAILY_SCAN_LIMIT: string;
   DEV_BYPASS_AUTH: string;
 }

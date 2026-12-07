@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     OPENROUTER_API_KEY: str = ""
     OPENROUTER_MODEL: str = "openrouter/free"
+    ZAI_API_KEY: str = ""
+    ZAI_MODEL: str = "glm-4.6v-flash"
     OCR_TIMEOUT_SECONDS: float = 30.0
     DAILY_SCAN_LIMIT: int = 5
 

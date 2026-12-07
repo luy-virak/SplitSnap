@@ -30,6 +30,10 @@ services:
         sync: false
       - key: OPENROUTER_MODEL
         value: openrouter/free
+      - key: ZAI_API_KEY
+        sync: false
+      - key: ZAI_MODEL
+        value: glm-4.6v-flash
       - key: DAILY_SCAN_LIMIT
         value: "5"
       - key: DEV_BYPASS_AUTH

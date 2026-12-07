@@ -290,6 +290,72 @@ async function callOpenRouter(
   return coerceAndNormalizeOcr(parsed);
 }
 
+function extractJsonString(rawText: string): string {
+  const trimmed = rawText.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) return fenced[1].trim();
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
+async function callZai(
+  env: Env,
+  bytes: Uint8Array,
+  mimeType: string,
+  prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
+  timeoutMs = 18_000,
+): Promise<OCRReceiptResult> {
+  if (!env.ZAI_API_KEY) throw new OCRProviderError("ZAI_API_KEY is not configured");
+
+  const dataUrl = `data:${mimeType};base64,${uint8ToBase64(bytes)}`;
+  const zaiPrompt =
+    `${prompt}\n\nReturn ONLY a single raw JSON object with keys: ` +
+    `raw_lines (string[]), merchant_name (string|null), receipt_date (YYYY-MM-DD|null), ` +
+    `currency_code (3-letter ISO), items ([{name, quantity, unit_price_minor, total_price_minor}]), ` +
+    `subtotal_minor (int), tax_minor (int), service_charge_minor (int), discount_minor (int), ` +
+    `grand_total_minor (int), confidence_score (0..1), low_confidence_fields (string[]).`;
+
+  const resp = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.ZAI_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify({
+      model: env.ZAI_MODEL || "glm-4.6v-flash",
+      temperature: 0,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: zaiPrompt },
+            { type: "image_url", image_url: { url: dataUrl } },
+          ],
+        },
+      ],
+    }),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new OCRProviderError(`Z.ai HTTP ${resp.status}: ${errText.slice(0, 240)}`);
+  }
+
+  const body = (await resp.json()) as {
+    choices?: Array<{ message?: { content?: string | Record<string, unknown> } }>;
+  };
+  const content = body.choices?.[0]?.message?.content;
+  if (!content) throw new OCRProviderError("Z.ai returned empty content");
+  const parsed =
+    typeof content === "string" ? JSON.parse(extractJsonString(content)) : content;
+  return coerceAndNormalizeOcr(parsed);
+}
+
 async function runWithProviderFailover(
   env: Env,
   bytes: Uint8Array,
@@ -297,20 +363,37 @@ async function runWithProviderFailover(
   prompt: string,
   timeoutMs = 18_000,
 ): Promise<OCRReceiptResult> {
-  try {
-    return await callGemini(env, bytes, mimeType, prompt, timeoutMs);
-  } catch (err) {
-    if (env.OPENROUTER_API_KEY) {
-      try {
-        return await callOpenRouter(env, bytes, mimeType, prompt, timeoutMs);
-      } catch (fallbackErr) {
-        throw new OCRProviderError(
-          `Both Gemini and OpenRouter failover failed: ${String(fallbackErr)}`,
-        );
-      }
+  const errors: string[] = [];
+
+  if (env.GEMINI_API_KEY) {
+    try {
+      return await callGemini(env, bytes, mimeType, prompt, timeoutMs);
+    } catch (err) {
+      errors.push(`Gemini: ${String(err)}`);
     }
-    throw err instanceof OCRProviderError ? err : new OCRProviderError(String(err));
   }
+
+  if (env.OPENROUTER_API_KEY) {
+    try {
+      return await callOpenRouter(env, bytes, mimeType, prompt, timeoutMs);
+    } catch (err) {
+      errors.push(`OpenRouter: ${String(err)}`);
+    }
+  }
+
+  if (env.ZAI_API_KEY) {
+    try {
+      return await callZai(env, bytes, mimeType, prompt, timeoutMs);
+    } catch (err) {
+      errors.push(`Z.ai: ${String(err)}`);
+    }
+  }
+
+  throw new OCRProviderError(
+    errors.length > 0
+      ? `All configured OCR providers failed (${errors.join(" | ")})`
+      : "No Vision OCR API keys configured",
+  );
 }
 
 function isBetterCandidate(

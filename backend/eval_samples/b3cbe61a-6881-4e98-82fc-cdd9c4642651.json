@@ -1,0 +1,48 @@
+{
+  "merchant_name": "MORODOK KHMER RESTAURANT",
+  "receipt_date": "2026-12-07",
+  "currency_code": "KHR",
+  "items": [
+    {
+      "name": "ត្រីអាំង / Grilled Fish",
+      "quantity": 1,
+      "unit_price_minor": 28000,
+      "total_price_minor": 28000
+    },
+    {
+      "name": "សម្លម្ជូរគ្រឿង / Sour Soup",
+      "quantity": 1,
+      "unit_price_minor": 20000,
+      "total_price_minor": 20000
+    },
+    {
+      "name": "ឆាក្តាមម្រេចខ្ចី / Fried Crab",
+      "quantity": 1,
+      "unit_price_minor": 48000,
+      "total_price_minor": 48000
+    },
+    {
+      "name": "បាយស (ចានធំ) / White Rice (L)",
+      "quantity": 1,
+      "unit_price_minor": 8000,
+      "total_price_minor": 8000
+    },
+    {
+      "name": "ទឹកបរិសុទ្ធ / Water",
+      "quantity": 4,
+      "unit_price_minor": 1000,
+      "total_price_minor": 4000
+    },
+    {
+      "name": "ស្រាបៀរអង្គរ / Angkor Beer",
+      "quantity": 3,
+      "unit_price_minor": 6000,
+      "total_price_minor": 18000
+    }
+  ],
+  "subtotal_minor": 126000,
+  "tax_minor": 0,
+  "service_charge_minor": 0,
+  "discount_minor": 0,
+  "grand_total_minor": 126000
+}

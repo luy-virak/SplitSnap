@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 MAX_IMAGE_WIDTH = DEFAULT_MAX_LONGEST_EDGE
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+ZAI_CHAT_URL = "https://api.z.ai/api/paas/v4/chat/completions"
 
 RECEIPT_OCR_SYSTEM_PROMPT = """You are a precision receipt OCR engine specialized in Cambodian (Khmer ភាសាខ្មែរ) and English POS receipts.
 
@@ -281,6 +282,75 @@ class OCRService:
         except Exception as exc:
             raise OCRProviderError(f"OpenRouter returned invalid structured JSON: {exc}") from exc
 
+    async def _call_zai(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        *,
+        prompt: str = RECEIPT_OCR_SYSTEM_PROMPT,
+    ) -> OCRReceiptResult:
+        api_key = self.settings.ZAI_API_KEY
+        if not api_key:
+            raise OCRProviderError("ZAI_API_KEY is not configured")
+
+        b64_image = base64.b64encode(image_bytes).decode("ascii")
+        data_url = f"data:{mime_type};base64,{b64_image}"
+        zai_prompt = (
+            f"{prompt}\n\nReturn ONLY a single raw JSON object with keys: "
+            "raw_lines (list[str]), merchant_name (str|null), receipt_date (YYYY-MM-DD|null), "
+            "currency_code (3-letter ISO), items ([{name, quantity, unit_price_minor, total_price_minor}]), "
+            "subtotal_minor (int), tax_minor (int), service_charge_minor (int), discount_minor (int), "
+            "grand_total_minor (int), confidence_score (0..1), low_confidence_fields (list[str])."
+        )
+
+        payload = {
+            "model": self.settings.ZAI_MODEL,
+            "temperature": 0,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": zai_prompt},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+        }
+
+        async with httpx.AsyncClient(timeout=self.settings.OCR_TIMEOUT_SECONDS) as client:
+            resp = await client.post(
+                ZAI_CHAT_URL,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+
+        try:
+            content = body["choices"][0]["message"]["content"]
+            if isinstance(content, dict):
+                parsed = OCRReceiptResult.model_validate(content)
+            else:
+                text = str(content).strip()
+                if "```" in text:
+                    parts = text.split("```")
+                    for chunk in parts:
+                        cleaned = chunk.removeprefix("json").removeprefix("JSON").strip()
+                        if cleaned.startswith("{"):
+                            text = cleaned
+                            break
+                start = text.find("{")
+                end = text.rfind("}")
+                if start != -1 and end > start:
+                    text = text[start : end + 1]
+                parsed = OCRReceiptResult.model_validate_json(text)
+            return postprocess_ocr_result(parsed)
+        except Exception as exc:
+            raise OCRProviderError(f"Z.ai returned invalid structured JSON: {exc}") from exc
+
     async def _run_with_failover(
         self,
         image_bytes: bytes,
@@ -289,34 +359,45 @@ class OCRService:
         prompt: str,
         media_resolution: str = "high",
     ) -> OCRReceiptResult:
-        try:
-            return await self._call_gemini(
-                image_bytes,
-                mime_type,
-                prompt=prompt,
-                media_resolution=media_resolution,
-            )
-        except Exception as exc:
-            if self.settings.OPENROUTER_API_KEY:
-                reason = "retryable error" if _is_retryable_gemini_error(exc) else "provider error"
-                logger.warning(
-                    "Gemini OCR failed with %s (%s); failing over to OpenRouter (%s).",
-                    reason,
-                    exc,
-                    self.settings.OPENROUTER_MODEL,
+        errors: list[str] = []
+
+        if self.settings.GEMINI_API_KEY:
+            try:
+                return await self._call_gemini(
+                    image_bytes,
+                    mime_type,
+                    prompt=prompt,
+                    media_resolution=media_resolution,
                 )
-                try:
-                    return await self._call_openrouter(
-                        image_bytes,
-                        mime_type,
-                        prompt=prompt,
-                        detail=media_resolution,
-                    )
-                except Exception as fallback_exc:
-                    raise OCRProviderError(
-                        f"Both Gemini and OpenRouter failover failed: {fallback_exc}"
-                    ) from fallback_exc
-            raise OCRProviderError(f"Vision OCR extraction failed: {exc}") from exc
+            except Exception as exc:  # noqa: BLE001
+                reason = "retryable error" if _is_retryable_gemini_error(exc) else "provider error"
+                logger.warning("Gemini OCR failed with %s (%s).", reason, exc)
+                errors.append(f"Gemini: {exc}")
+
+        if self.settings.OPENROUTER_API_KEY:
+            try:
+                return await self._call_openrouter(
+                    image_bytes,
+                    mime_type,
+                    prompt=prompt,
+                    detail=media_resolution,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("OpenRouter OCR failed (%s).", exc)
+                errors.append(f"OpenRouter: {exc}")
+
+        if self.settings.ZAI_API_KEY:
+            try:
+                return await self._call_zai(image_bytes, mime_type, prompt=prompt)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Z.ai OCR failed (%s).", exc)
+                errors.append(f"Z.ai: {exc}")
+
+        raise OCRProviderError(
+            f"All configured Vision OCR providers failed ({' | '.join(errors)})"
+            if errors
+            else "No Vision OCR API keys configured"
+        )
 
     async def extract_receipt(
         self,

@@ -121,3 +121,53 @@ describe("Cloudflare Worker Exact Settlement Engine", () => {
     expect(res.has_math_mismatch).toBe(true);
   });
 });
+
+
+import {
+  khmerDigitsToArabic,
+  normalizeKhmerText,
+  postprocessOcrResult,
+  validateOcrReceipt,
+} from "../src/postprocess";
+
+describe("Cloudflare Worker Khmer Unicode Normalizer & Deterministic Validator", () => {
+  it("normalizes visually identical Khmer vowels, Coeng order, and strips ZWSP", () => {
+    const splitVowel = "គ\u17C1\u17B6\u200Bល"; // គ + េ + ា + ZWSP + ល
+    const canonical = "គ\u17C4ល"; // គោល
+    expect(normalizeKhmerText(splitVowel)).toBe(normalizeKhmerText(canonical));
+
+    const invertedCoeng = "ស\u17BB\u17D2\u1780";
+    const canonicalCoeng = "ស\u17D2\u1780\u17BB";
+    expect(normalizeKhmerText(invertedCoeng)).toBe(normalizeKhmerText(canonicalCoeng));
+    expect(khmerDigitsToArabic("២០២៦-១២-០៧")).toBe("2026-12-07");
+  });
+
+  it("flags line-item math mismatch and critical low-confidence fields for retry", () => {
+    const normalized = postprocessOcrResult({
+      raw_lines: ["បាយឆា x2 10000", "សរុប 25000"],
+      merchant_name: "ភោជនីយដ្ឋាន\u200B ខ្មែរ",
+      receipt_date: "២០២៦-១២-០៧",
+      currency_code: "៛",
+      items: [
+        { name: "បាយឆា", quantity: 2, unit_price_minor: 10000, total_price_minor: 18000 },
+      ],
+      subtotal_minor: 18000,
+      tax_minor: 0,
+      service_charge_minor: 0,
+      discount_minor: 0,
+      grand_total_minor: 25000,
+      confidence_score: 0.88,
+      low_confidence_fields: ["grand_total_minor"],
+    });
+
+    expect(normalized.currency_code).toBe("KHR");
+    expect(normalized.receipt_date).toBe("2026-12-07");
+    expect(normalized.merchant_name).not.toContain("\u200B");
+
+    const report = validateOcrReceipt(normalized);
+    expect(report.is_valid).toBe(false);
+    expect(report.needs_retry).toBe(true);
+    expect(report.math_mismatch_minor).toBe(7000);
+    expect(report.critical_low_confidence).toContain("grand_total_minor");
+  });
+});

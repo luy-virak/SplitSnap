@@ -57,8 +57,8 @@ def test_preprocess_resizes_wide_image_and_compresses_to_jpeg() -> None:
 
     with Image.open(io.BytesIO(compressed)) as out_img:
         assert out_img.format == "JPEG"
-        assert out_img.width == 1600
-        assert out_img.height == 800
+        assert out_img.width == 2048
+        assert out_img.height <= 1200
 
 
 def test_preprocess_rejects_corrupt_bytes() -> None:

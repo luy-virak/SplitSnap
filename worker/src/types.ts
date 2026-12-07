@@ -87,6 +87,7 @@ export interface OCRLineItem {
 }
 
 export interface OCRReceiptResult {
+  raw_lines?: string[];
   merchant_name: string | null;
   receipt_date: string | null;
   currency_code: string;
@@ -97,4 +98,5 @@ export interface OCRReceiptResult {
   discount_minor: number;
   grand_total_minor: number;
   confidence_score: number;
+  low_confidence_fields?: string[];
 }

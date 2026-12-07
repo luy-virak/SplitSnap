@@ -248,6 +248,13 @@ async function callOpenRouter(
   if (!apiKey) throw new OCRProviderError("OPENROUTER_API_KEY is not configured");
 
   const dataUrl = `data:${mimeType};base64,${uint8ToBase64(bytes)}`;
+  const openrouterPrompt =
+    `${prompt}\n\nReturn ONLY a single raw JSON object with keys: ` +
+    `raw_lines (string[]), merchant_name (string|null), receipt_date (YYYY-MM-DD|null), ` +
+    `currency_code (3-letter ISO), items ([{name, quantity, unit_price_minor, total_price_minor}]), ` +
+    `subtotal_minor (int), tax_minor (int), service_charge_minor (int), discount_minor (int), ` +
+    `grand_total_minor (int), confidence_score (0..1), low_confidence_fields (string[]).`;
+
   const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -262,19 +269,11 @@ async function callOpenRouter(
         {
           role: "user",
           content: [
-            { type: "text", text: prompt },
+            { type: "text", text: openrouterPrompt },
             { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
           ],
         },
       ],
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "receipt_ocr_result",
-          strict: true,
-          schema: OPENROUTER_JSON_SCHEMA,
-        },
-      },
     }),
   });
 
@@ -288,7 +287,8 @@ async function callOpenRouter(
   };
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new OCRProviderError("OpenRouter returned empty content");
-  const parsed = typeof content === "string" ? JSON.parse(content) : content;
+  const parsed =
+    typeof content === "string" ? JSON.parse(extractJsonString(content)) : content;
   return coerceAndNormalizeOcr(parsed);
 }
 
@@ -359,6 +359,12 @@ async function callZai(
   return coerceAndNormalizeOcr(parsed);
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const GEMINI_BACKUP_MODEL = "gemini-3.1-flash-lite";
+
 async function runWithProviderFailover(
   env: Env,
   bytes: Uint8Array,
@@ -368,25 +374,44 @@ async function runWithProviderFailover(
 ): Promise<OCRReceiptResult> {
   const errors: string[] = [];
 
-  if (env.GEMINI_API_KEY) {
+  if (env.GEMINI_API_KEY?.trim()) {
+    const primaryModel = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     try {
-      return await callGemini(env, bytes, mimeType, prompt, timeoutMs);
+      return await callGemini(env, bytes, mimeType, prompt, timeoutMs, primaryModel);
     } catch (err) {
-      errors.push(`Gemini: ${String(err)}`);
+      const msg = String(err);
+      errors.push(`Gemini(${primaryModel}): ${msg}`);
+      // Brief 800ms backoff retry on transient 503/high-demand spikes
+      if (msg.includes("503") || msg.toLowerCase().includes("high demand")) {
+        await sleep(800);
+        try {
+          return await callGemini(env, bytes, mimeType, prompt, 12_000, primaryModel);
+        } catch (retryErr) {
+          errors.push(`Gemini(${primaryModel} retry): ${String(retryErr)}`);
+        }
+      }
+      // Try alternate Gemini model pool (still with strict responseSchema)
+      if (primaryModel !== GEMINI_BACKUP_MODEL) {
+        try {
+          return await callGemini(env, bytes, mimeType, prompt, 12_000, GEMINI_BACKUP_MODEL);
+        } catch (backupErr) {
+          errors.push(`Gemini(${GEMINI_BACKUP_MODEL}): ${String(backupErr)}`);
+        }
+      }
     }
   }
 
-  if (env.OPENROUTER_API_KEY) {
+  if (env.OPENROUTER_API_KEY?.trim()) {
     try {
-      return await callOpenRouter(env, bytes, mimeType, prompt, timeoutMs);
+      return await callOpenRouter(env, bytes, mimeType, prompt, 14_000);
     } catch (err) {
       errors.push(`OpenRouter: ${String(err)}`);
     }
   }
 
-  if (env.ZAI_API_KEY) {
+  if (env.ZAI_API_KEY?.trim()) {
     try {
-      return await callZai(env, bytes, mimeType, prompt, timeoutMs);
+      return await callZai(env, bytes, mimeType, prompt, 14_000);
     } catch (err) {
       errors.push(`Z.ai: ${String(err)}`);
     }

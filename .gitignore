@@ -37,7 +37,8 @@ backend/eval_samples/*.jpg
 backend/eval_samples/*.jpeg
 backend/eval_samples/*.png
 backend/eval_samples/*.webp
-backend/eval_samples/receipt_*.json
+backend/eval_samples/*.json
+!backend/eval_samples/sample_receipt.template.json
 
 # IDE / OS
 .vscode/

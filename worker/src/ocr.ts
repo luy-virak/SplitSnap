@@ -523,7 +523,7 @@ export async function probeAiAvailability(env: Env): Promise<"ready" | "high_loa
   if (env.OPENROUTER_API_KEY) {
     configuredAny = true;
     try {
-      const resp = await fetch(OPENROUTER_CHAT_URL, {
+      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
@@ -546,7 +546,7 @@ export async function probeAiAvailability(env: Env): Promise<"ready" | "high_loa
   if (env.ZAI_API_KEY) {
     configuredAny = true;
     try {
-      const resp = await fetch(ZAI_CHAT_URL, {
+      const resp = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${env.ZAI_API_KEY}`,

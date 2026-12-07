@@ -62,12 +62,14 @@ export async function upsertUser(db: D1Database, tg: TelegramUserData): Promise<
     .first<UserRow>())!;
 }
 
+const MAX_D1_MEDIA_BYTES = 850 * 1024; // Stay safely under Cloudflare D1's 1 MB SQL/BLOB limit
+
 export async function saveMedia(
   env: Env,
   bytes: Uint8Array,
   folder: string,
   contentType: string,
-): Promise<string> {
+): Promise<string | null> {
   const ext = ALLOWED_MIMES[contentType.toLowerCase()] ?? ".jpg";
   const key = `${folder}/${crypto.randomUUID().replace(/-/g, "")}${ext}`;
 
@@ -75,15 +77,24 @@ export async function saveMedia(
     await env.MEDIA_BUCKET.put(key, bytes, {
       httpMetadata: { contentType },
     });
-  } else {
+    return `/uploads/${key}`;
+  }
+
+  if (bytes.byteLength > MAX_D1_MEDIA_BYTES) {
+    // Skip persisting oversized image in D1 so OCR scan still succeeds cleanly
+    return null;
+  }
+
+  try {
     await env.DB.prepare(
       "INSERT INTO media_files (key, content_type, data, created_at) VALUES (?, ?, ?, ?)",
     )
       .bind(key, contentType, bytes, new Date().toISOString())
       .run();
+    return `/uploads/${key}`;
+  } catch {
+    return null;
   }
-
-  return `/uploads/${key}`;
 }
 
 export async function getMedia(

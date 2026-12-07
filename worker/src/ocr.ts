@@ -199,6 +199,7 @@ async function callGemini(
   bytes: Uint8Array,
   mimeType: string,
   prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
+  timeoutMs = 18_000,
 ): Promise<OCRReceiptResult> {
   if (!env.GEMINI_API_KEY) throw new OCRProviderError("GEMINI_API_KEY is not configured");
   const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
@@ -209,6 +210,7 @@ async function callGemini(
   const resp = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       contents: [
         {
@@ -244,6 +246,7 @@ async function callOpenRouter(
   bytes: Uint8Array,
   mimeType: string,
   prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
+  timeoutMs = 18_000,
 ): Promise<OCRReceiptResult> {
   if (!env.OPENROUTER_API_KEY) throw new OCRProviderError("OPENROUTER_API_KEY is not configured");
 
@@ -254,6 +257,7 @@ async function callOpenRouter(
       Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
       "Content-Type": "application/json",
     },
+    signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       model: env.OPENROUTER_MODEL || "openrouter/free",
       temperature: 0,
@@ -296,13 +300,14 @@ async function runWithProviderFailover(
   bytes: Uint8Array,
   mimeType: string,
   prompt: string,
+  timeoutMs = 18_000,
 ): Promise<OCRReceiptResult> {
   try {
-    return await callGemini(env, bytes, mimeType, prompt);
+    return await callGemini(env, bytes, mimeType, prompt, timeoutMs);
   } catch (err) {
     if (env.OPENROUTER_API_KEY) {
       try {
-        return await callOpenRouter(env, bytes, mimeType, prompt);
+        return await callOpenRouter(env, bytes, mimeType, prompt, timeoutMs);
       } catch (fallbackErr) {
         throw new OCRProviderError(
           `Both Gemini and OpenRouter failover failed: ${String(fallbackErr)}`,
@@ -341,14 +346,16 @@ export async function extractReceiptWithCache(
   }
 
   // Pass 1: Primary Gemini extraction (with automatic OpenRouter failover on error)
-  let best = await runWithProviderFailover(env, bytes, mimeType, RECEIPT_OCR_SYSTEM_PROMPT);
+  const t0 = Date.now();
+  let best = await runWithProviderFailover(env, bytes, mimeType, RECEIPT_OCR_SYSTEM_PROMPT, 18_000);
+  const pass1Ms = Date.now() - t0;
   const mismatch = computeMathMismatch(best);
 
-  // Pass 2: Automatic self-correction when math doesn't add up or confidence is low
-  if ((mismatch !== 0 || best.confidence_score < 0.78) && best.items.length > 0) {
+  // Pass 2: Quick self-correction only if Pass 1 had a mismatch and finished fast (< 9s)
+  if ((mismatch !== 0 || best.confidence_score < 0.78) && best.items.length > 0 && pass1Ms < 9_000) {
     const correctionPrompt = buildCorrectionPrompt(best, mismatch);
     try {
-      const retry = await runWithProviderFailover(env, bytes, mimeType, correctionPrompt);
+      const retry = await runWithProviderFailover(env, bytes, mimeType, correctionPrompt, 10_000);
       const retryMismatch = computeMathMismatch(retry);
       if (
         Math.abs(retryMismatch) < Math.abs(mismatch) ||
@@ -358,7 +365,7 @@ export async function extractReceiptWithCache(
         best = retry;
       }
     } catch {
-      // Keep Pass 1 result if self-correction pass fails
+      // Keep Pass 1 result if self-correction pass fails or times out
     }
   }
 

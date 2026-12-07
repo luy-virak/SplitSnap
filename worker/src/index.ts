@@ -60,6 +60,13 @@ app.use(
   }),
 );
 
+app.onError((err, c) => {
+  return c.json(
+    { detail: err instanceof Error ? err.message : "Internal server error" },
+    500,
+  );
+});
+
 // Liveness endpoint
 app.get("/health", (c) => c.json({ status: "ok", runtime: "cloudflare-worker" }));
 
@@ -183,6 +190,9 @@ app.post("/api/me/payment-qr", async (c) => {
     "payment_qr",
     mime === "application/octet-stream" ? "image/jpeg" : mime,
   );
+  if (!qrUrl) {
+    return c.json({ detail: "Payment QR image is too large. Please use a smaller image (<850 KB)." }, 413);
+  }
   await c.env.DB.prepare("UPDATE users SET payment_qr_url = ? WHERE telegram_id = ?")
     .bind(qrUrl, user.telegram_id)
     .run();

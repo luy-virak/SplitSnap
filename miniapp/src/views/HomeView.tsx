@@ -40,7 +40,8 @@ export function HomeView({
   onUploadQr,
   onOpenBill,
 }: HomeViewProps) {
-  const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const qrInputRef = useRef<HTMLInputElement | null>(null);
   const [qrPreviewOpen, setQrPreviewOpen] = useState(false);
 
@@ -82,35 +83,60 @@ export function HomeView({
         </span>
       </header>
 
-      {/* Primary Scan & Demo Card */}
+      {/* Primary Scan & Upload Card */}
       <section className="bg-card rounded-card border border-divider p-4 space-y-3">
         <input
-          ref={scanInputRef}
+          ref={cameraInputRef}
           type="file"
-          accept="image/jpeg,image/png,image/webp"
+          accept="image/*"
           capture="environment"
           className="hidden"
           onChange={handleScanChange}
         />
+        <input
+          ref={uploadInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleScanChange}
+        />
 
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic("light");
-            scanInputRef.current?.click();
-          }}
-          className="w-full rounded-btn border border-dashed border-primary/40 bg-primary-tint/50 p-5 flex flex-col items-center justify-center text-center transition-colors duration-150 active:opacity-85"
-        >
-          <div className="w-12 h-12 rounded-full bg-primary text-primary-fg inline-flex items-center justify-center mb-2.5">
-            <Camera className="w-6 h-6" />
+        <div className="w-full rounded-btn border border-dashed border-primary/40 bg-primary-tint/50 p-4 flex flex-col items-center justify-center text-center">
+          <div className="w-11 h-11 rounded-full bg-primary text-primary-fg inline-flex items-center justify-center mb-2">
+            <ReceiptText className="w-5 h-5" />
           </div>
           <span className="text-[16px] font-semibold text-tg-text">
             Snap or Upload Receipt
           </span>
-          <span className="text-[13px] text-tg-hint mt-0.5">
+          <span className="text-[13px] text-tg-hint mt-0.5 mb-3.5">
             Extracts dishes, quantities, tax &amp; service automatically
           </span>
-        </button>
+
+          <div className="w-full grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                cameraInputRef.current?.click();
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-btn bg-primary text-primary-fg text-[14px] font-semibold transition-opacity duration-150 active:opacity-85"
+            >
+              <Camera className="w-4 h-4 shrink-0" />
+              Take Photo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                uploadInputRef.current?.click();
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-btn bg-card border border-divider text-tg-text text-[14px] font-semibold transition-opacity duration-150 active:opacity-85"
+            >
+              <Upload className="w-4 h-4 shrink-0 text-primary" />
+              Upload Photo
+            </button>
+          </div>
+        </div>
       </section>
 
       {/* Compact My Payment QR Setup Row */}

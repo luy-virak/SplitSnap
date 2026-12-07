@@ -42,20 +42,47 @@ export function App() {
     (text: string, tone: ToastMessage["tone"] = "default") => {
       const id = Date.now();
       setToast({ id, text, tone });
-      window.setTimeout(() => {
-        setToast((prev) => (prev?.id === id ? null : prev));
-      }, 2800);
+      window.setTimeout(
+        () => {
+          setToast((prev) => (prev?.id === id ? null : prev));
+        },
+        tone === "error" ? 4500 : 2800,
+      );
     },
     [],
   );
 
+  const formatFriendlyError = useCallback((raw: string, fallback: string): string => {
+    const clean = raw.trim();
+    if (!clean) return fallback;
+    const lower = clean.toLowerCase();
+    if (
+      lower.includes("all configured ocr providers failed") ||
+      lower.includes("high demand") ||
+      lower.includes("temporarily overloaded") ||
+      lower.includes("http 503") ||
+      lower.includes("http 429") ||
+      lower.includes("timeouterror")
+    ) {
+      return "AI scanners are temporarily busy right now. Please wait a few seconds and try again.";
+    }
+    if (lower.includes("load failed") || lower.includes("failed to fetch")) {
+      return "Connection interrupted. Please check your internet and try again.";
+    }
+    if (clean.includes("{") && clean.includes("}")) {
+      return fallback;
+    }
+    return clean.length > 160 ? `${clean.slice(0, 157)}...` : clean;
+  }, []);
+
   const handleError = useCallback(
     (err: unknown, fallback = "Something went wrong") => {
-      const msg = err instanceof ApiError || err instanceof Error ? err.message : fallback;
+      const raw = err instanceof ApiError || err instanceof Error ? err.message : fallback;
+      const msg = formatFriendlyError(raw, fallback);
       triggerNotificationHaptic("error");
       showToast(msg, "error");
     },
-    [showToast],
+    [formatFriendlyError, showToast],
   );
 
   const refreshHome = useCallback(async () => {
@@ -254,7 +281,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-canvas text-tg-text flex justify-center">
       <div className="w-full max-w-[430px] min-h-screen flex flex-col relative">
-        <Toast toast={toast} />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
         <ScanningOverlay visible={scanning} />
         <ShareBillSheet
           open={shareSheetOpen}

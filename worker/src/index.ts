@@ -252,9 +252,26 @@ app.post("/api/bills/scan", async (c) => {
       return c.json({ detail: err.message }, 429);
     }
     if (err instanceof OCRProviderError) {
-      return c.json({ detail: err.message }, 502);
+      console.error("[OCR] Provider error:", err.message);
+      const lower = err.message.toLowerCase();
+      const isBusy =
+        lower.includes("503") ||
+        lower.includes("429") ||
+        lower.includes("overloaded") ||
+        lower.includes("high demand") ||
+        lower.includes("timeout") ||
+        lower.includes("all configured ocr providers failed");
+      return c.json(
+        {
+          detail: isBusy
+            ? "AI scanners are temporarily busy right now. Please wait a few seconds and try again."
+            : "Couldn't read that receipt clearly. Please try again with a brighter photo.",
+        },
+        502,
+      );
     }
-    return c.json({ detail: "Vision OCR extraction failed" }, 502);
+    console.error("[OCR] Unexpected error:", err);
+    return c.json({ detail: "Receipt scan failed. Please try again." }, 502);
   }
 
   const receiptUrl = await saveMedia(c.env, bytes, "receipts", safeMime);

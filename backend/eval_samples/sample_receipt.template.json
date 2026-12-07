@@ -1,0 +1,24 @@
+{
+  "merchant_name": "ភោជនីយដ្ឋាន ខ្មែរ",
+  "receipt_date": "2026-12-07",
+  "currency_code": "KHR",
+  "items": [
+    {
+      "name": "បាយឆាគ្រឿងសមុទ្រ",
+      "quantity": 1,
+      "unit_price_minor": 18000,
+      "total_price_minor": 18000
+    },
+    {
+      "name": "ទឹកក្រូច",
+      "quantity": 2,
+      "unit_price_minor": 4000,
+      "total_price_minor": 8000
+    }
+  ],
+  "subtotal_minor": 26000,
+  "tax_minor": 0,
+  "service_charge_minor": 0,
+  "discount_minor": 0,
+  "grand_total_minor": 26000
+}

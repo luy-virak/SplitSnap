@@ -33,6 +33,11 @@ worker/.wrangler/
 *.sqlite3
 backend/uploads/
 uploads/
+backend/eval_samples/*.jpg
+backend/eval_samples/*.jpeg
+backend/eval_samples/*.png
+backend/eval_samples/*.webp
+backend/eval_samples/receipt_*.json
 
 # IDE / OS
 .vscode/

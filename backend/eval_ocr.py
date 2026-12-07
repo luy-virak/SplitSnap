@@ -132,6 +132,8 @@ def score_prediction(
 
 
 def discover_pairs(dataset_dir: Path) -> list[tuple[Path, Path]]:
+    if not dataset_dir.exists() or not dataset_dir.is_dir():
+        return []
     pairs: list[tuple[Path, Path]] = []
     for path in sorted(dataset_dir.iterdir()):
         if path.suffix.lower() in IMAGE_EXTS:

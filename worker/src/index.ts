@@ -6,7 +6,7 @@ import {
   createBillFromOcr,
   createDemoBill,
   deleteBillForUser,
-  getAiStatus,
+  getCachedAiStatus,
   getDailyScanLimit,
   getMedia,
   listUserBills,
@@ -18,7 +18,12 @@ import {
   toUserPublic,
   upsertUser,
 } from "./db";
-import { DailyScanQuotaError, OCRProviderError, extractReceiptWithCache } from "./ocr";
+import {
+  DailyScanQuotaError,
+  OCRProviderError,
+  extractReceiptWithCache,
+  probeAiAvailability,
+} from "./ocr";
 import {
   handleTelegramUpdate,
   notifyHostGuestLockedShare,
@@ -172,7 +177,12 @@ app.use("/api/*", requireAuth);
 
 // --- User Routes ---
 app.get("/api/me", async (c) => {
-  const aiStatus = await getAiStatus(c.env.DB);
+  const cached = await getCachedAiStatus(c.env.DB);
+  let aiStatus = cached.status;
+  if (!cached.isFresh) {
+    aiStatus = await probeAiAvailability(c.env);
+    c.executionCtx.waitUntil(recordAiStatus(c.env.DB, aiStatus));
+  }
   return c.json(toUserPublic(c.get("user"), getDailyScanLimit(c.env), aiStatus));
 });
 

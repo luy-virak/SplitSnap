@@ -493,3 +493,78 @@ export async function extractReceiptWithCache(
 
   return { result: best, fromCache: false };
 }
+
+export async function probeAiAvailability(env: Env): Promise<"ready" | "high_load"> {
+  const timeoutMs = 3_500;
+  let configuredAny = false;
+
+  if (env.GEMINI_API_KEY) {
+    configuredAny = true;
+    try {
+      const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model,
+      )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "OK" }] }],
+          generationConfig: { maxOutputTokens: 1, temperature: 0 },
+        }),
+      });
+      if (resp.ok) return "ready";
+    } catch {
+      // Fall through to backup providers
+    }
+  }
+
+  if (env.OPENROUTER_API_KEY) {
+    configuredAny = true;
+    try {
+      const resp = await fetch(OPENROUTER_CHAT_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          model: env.OPENROUTER_MODEL || "openrouter/free",
+          max_tokens: 1,
+          temperature: 0,
+          messages: [{ role: "user", content: "OK" }],
+        }),
+      });
+      if (resp.ok) return "ready";
+    } catch {
+      // Fall through to Z.ai
+    }
+  }
+
+  if (env.ZAI_API_KEY) {
+    configuredAny = true;
+    try {
+      const resp = await fetch(ZAI_CHAT_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.ZAI_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          model: env.ZAI_MODEL || "glm-4.6v-flash",
+          max_tokens: 1,
+          temperature: 0,
+          messages: [{ role: "user", content: "OK" }],
+        }),
+      });
+      if (resp.ok) return "ready";
+    } catch {
+      // All providers busy/unavailable
+    }
+  }
+
+  return configuredAny ? "high_load" : "ready";
+}

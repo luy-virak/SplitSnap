@@ -26,7 +26,8 @@ export function getDailyScanLimit(env?: Pick<Env, "DAILY_SCAN_LIMIT">): number {
 }
 
 const AI_STATUS_CACHE_KEY = "__system_ai_status__";
-const AI_HIGH_LOAD_TTL_MS = 2 * 60 * 1000; // Auto-recover to "ready" after 2 minutes
+const AI_READY_TTL_MS = 10 * 60 * 1000; // Re-probe at most once every 10 minutes when healthy
+const AI_HIGH_LOAD_TTL_MS = 2 * 60 * 1000; // Re-probe every 2 minutes when under high load
 
 export async function recordAiStatus(db: D1Database, status: AiStatus): Promise<void> {
   try {
@@ -39,19 +40,23 @@ export async function recordAiStatus(db: D1Database, status: AiStatus): Promise<
   }
 }
 
-export async function getAiStatus(db: D1Database): Promise<AiStatus> {
+export async function getCachedAiStatus(
+  db: D1Database,
+): Promise<{ status: AiStatus; isFresh: boolean }> {
   try {
     const row = await db
       .prepare("SELECT result_json, created_at FROM ocr_cache WHERE sha256 = ?")
       .bind(AI_STATUS_CACHE_KEY)
       .first<{ result_json: string; created_at: string }>();
-    if (!row) return "ready";
+    if (!row) return { status: "ready", isFresh: false };
     const parsed = JSON.parse(row.result_json) as { status?: AiStatus };
-    if (parsed.status !== "high_load") return "ready";
+    const status: AiStatus = parsed.status === "high_load" ? "high_load" : "ready";
     const ageMs = Date.now() - Date.parse(row.created_at);
-    return Number.isFinite(ageMs) && ageMs < AI_HIGH_LOAD_TTL_MS ? "high_load" : "ready";
+    const ttl = status === "high_load" ? AI_HIGH_LOAD_TTL_MS : AI_READY_TTL_MS;
+    const isFresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs < ttl;
+    return { status, isFresh };
   } catch {
-    return "ready";
+    return { status: "ready", isFresh: false };
   }
 }
 

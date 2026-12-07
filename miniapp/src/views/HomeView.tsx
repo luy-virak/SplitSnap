@@ -482,23 +482,31 @@ function SwipeableBillRow({
     void onDelete();
   };
 
+  const showDeleteTray = translateX < 0 || isOpen;
+
   return (
-    <div className="relative overflow-hidden bg-danger">
-      {/* Revealed Delete Action */}
-      <button
-        type="button"
-        disabled={isDeleting}
-        onClick={handleDeleteClick}
-        className="absolute inset-y-0 right-0 w-[84px] bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:opacity-85 disabled:opacity-60"
-        aria-label={
-          confirmingDelete
-            ? `Confirm delete ${bill.merchant_name || "receipt"}`
-            : `Delete ${bill.merchant_name || "receipt"}`
-        }
+    <div className="relative overflow-hidden bg-card">
+      {/* Revealed Delete Action (right side only when swiping left) */}
+      <div
+        className={`absolute inset-y-0 right-0 w-[104px] bg-danger flex items-stretch justify-end transition-opacity duration-150 ${
+          showDeleteTray ? "opacity-100" : "opacity-0 pointer-events-none"
+        }`}
       >
-        <Trash2 className="w-4 h-4" />
-        <span>{isDeleting ? "..." : confirmingDelete ? "Confirm?" : "Delete"}</span>
-      </button>
+        <button
+          type="button"
+          disabled={isDeleting || !showDeleteTray}
+          onClick={handleDeleteClick}
+          className="w-[84px] bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:brightness-90 disabled:opacity-60"
+          aria-label={
+            confirmingDelete
+              ? `Confirm delete ${bill.merchant_name || "receipt"}`
+              : `Delete ${bill.merchant_name || "receipt"}`
+          }
+        >
+          <Trash2 className="w-4 h-4" />
+          <span>{isDeleting ? "..." : confirmingDelete ? "Confirm?" : "Delete"}</span>
+        </button>
+      </div>
 
       {/* Foreground Bill Row */}
       <div
@@ -522,7 +530,7 @@ function SwipeableBillRow({
           transform: `translate3d(${translateX}px, 0, 0)`,
           transition: dragOffset === null ? "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
         }}
-        className="relative z-10 w-full bg-card px-4 py-3 flex items-center justify-between gap-3 text-left select-none touch-pan-y active:bg-neutral-tint"
+        className="relative z-10 w-full bg-card px-4 py-3 flex items-center justify-between gap-3 text-left select-none touch-pan-y active:brightness-95"
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">

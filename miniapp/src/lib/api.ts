@@ -98,6 +98,11 @@ export const api = {
 
   listBills: () => apiFetch<BillSummary[]>("/api/bills"),
 
+  deleteBill: (billId: string) =>
+    apiFetch<{ ok: boolean; action: "deleted" | "left" }>(`/api/bills/${billId}`, {
+      method: "DELETE",
+    }),
+
   scanReceipt: async (file: File) => {
     // 1800px / 0.85 keeps Khmer subscripts crisp while staying safely <700KB for fast iOS upload
     const compressed = await compressImageForUpload(file, 1800, 0.85, 700 * 1024);

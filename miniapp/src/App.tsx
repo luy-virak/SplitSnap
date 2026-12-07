@@ -331,6 +331,21 @@ export function App() {
               onScanFile={handleScanFile}
               onUploadQr={handleUploadQr}
               onOpenBill={(summary) => void openBillById(summary.id)}
+              onDeleteBill={async (summary) => {
+                try {
+                  const res = await api.deleteBill(summary.id);
+                  setBills((prev) => prev.filter((b) => b.id !== summary.id));
+                  if (activeBill?.id === summary.id) {
+                    setActiveBill(null);
+                  }
+                  showToast(
+                    res.action === "left" ? "Removed from your recent bills" : "Bill deleted",
+                    "default",
+                  );
+                } catch (err) {
+                  handleError(err, "Failed to delete bill");
+                }
+              }}
             />
           ) : route.view === "review" && activeBill ? (
             <ReviewReceiptView

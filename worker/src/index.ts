@@ -5,8 +5,10 @@ import {
   buildBillDetail,
   createBillFromOcr,
   createDemoBill,
+  deleteBillForUser,
   getMedia,
   listUserBills,
+  pruneExcessBillsForHost,
   purgeExpiredData,
   recordMerchantMenuCorrection,
   saveMedia,
@@ -214,6 +216,7 @@ app.get("/api/bills", async (c) => {
 app.post("/api/bills/demo", async (c) => {
   const user = c.get("user");
   const billId = await createDemoBill(c.env.DB, user.telegram_id);
+  await pruneExcessBillsForHost(c.env, user.telegram_id);
   const detail = await buildBillDetail(c.env, billId);
   return c.json(detail, 201);
 });
@@ -255,11 +258,22 @@ app.post("/api/bills/scan", async (c) => {
 
   const receiptUrl = await saveMedia(c.env, bytes, "receipts", safeMime);
   const billId = await createBillFromOcr(c.env.DB, user.telegram_id, ocrResult, receiptUrl);
+  await pruneExcessBillsForHost(c.env, user.telegram_id);
   const detail = await buildBillDetail(c.env, billId, {
     ocrFromCache: fromCache,
     ocrConfidenceScore: ocrResult.confidence_score,
   });
   return c.json(detail, 201);
+});
+
+app.delete("/api/bills/:billId", async (c) => {
+  const billId = c.req.param("billId");
+  const user = c.get("user");
+  const outcome = await deleteBillForUser(c.env, billId, user.telegram_id);
+  if (outcome === "not_found") {
+    return c.json({ detail: "Bill not found" }, 404);
+  }
+  return c.json({ ok: true, action: outcome });
 });
 
 app.get("/api/bills/:billId", async (c) => {

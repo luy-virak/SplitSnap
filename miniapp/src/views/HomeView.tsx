@@ -1,16 +1,21 @@
 import { useRef, useState } from "react";
 import {
+  AlertTriangle,
   Camera,
   ChevronRight,
   QrCode,
   ReceiptText,
   Sparkles,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { formatMinor, formatShortDate } from "../lib/format";
 import { resolveMediaUrl } from "../lib/api";
 import { triggerHaptic } from "../lib/telegram";
 import type { BillSummary, UserPublic } from "../types/api";
+
+const MAX_RECENT_BILLS = 8;
+const SWIPE_ACTION_WIDTH = 84;
 
 interface HomeViewProps {
   user: UserPublic | null;
@@ -20,6 +25,7 @@ interface HomeViewProps {
   onScanFile: (file: File) => void;
   onUploadQr: (file: File) => void;
   onOpenBill: (bill: BillSummary) => void;
+  onDeleteBill: (bill: BillSummary) => Promise<void>;
 }
 
 const STATUS_STYLES: Record<
@@ -39,11 +45,14 @@ export function HomeView({
   onScanFile,
   onUploadQr,
   onOpenBill,
+  onDeleteBill,
 }: HomeViewProps) {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const qrInputRef = useRef<HTMLInputElement | null>(null);
   const [qrPreviewOpen, setQrPreviewOpen] = useState(false);
+  const [swipedBillId, setSwipedBillId] = useState<string | null>(null);
+  const [deletingBillId, setDeletingBillId] = useState<string | null>(null);
 
   const qrUrl = resolveMediaUrl(user?.payment_qr_url);
 
@@ -204,8 +213,27 @@ export function HomeView({
       <section className="bg-card rounded-card border border-divider overflow-hidden">
         <div className="px-4 py-3 border-b border-divider flex items-center justify-between">
           <h2 className="text-[15px] font-semibold text-tg-text">Recent Bills</h2>
-          <span className="text-[12px] text-tg-hint tabular-nums">
-            {bills.length} {bills.length === 1 ? "bill" : "bills"}
+          <span
+            className={`text-[12px] font-semibold tabular-nums ${
+              bills.length >= MAX_RECENT_BILLS ? "text-amber-text" : "text-tg-hint"
+            }`}
+          >
+            {bills.length} / {MAX_RECENT_BILLS}
+          </span>
+        </div>
+
+        <div
+          className={`px-4 py-2.5 border-b border-divider flex items-start gap-2 text-[12px] leading-[16px] ${
+            bills.length >= MAX_RECENT_BILLS
+              ? "bg-amber-tint text-amber-text"
+              : "bg-amber-tint/55 text-amber-text"
+          }`}
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>
+            {bills.length >= MAX_RECENT_BILLS
+              ? `Limit reached (${MAX_RECENT_BILLS}/${MAX_RECENT_BILLS}). Scanning a new bill will auto-delete your oldest bill. Swipe left on a bill to delete.`
+              : `You can keep up to ${MAX_RECENT_BILLS} bills at a time — older bills are auto-deleted. Swipe left on any bill to delete.`}
           </span>
         </div>
 
@@ -233,48 +261,201 @@ export function HomeView({
           </div>
         ) : (
           <div className="divide-y divide-divider">
-            {bills.map((bill) => {
-              const badge = STATUS_STYLES[bill.status];
-              return (
-                <button
-                  key={bill.id}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic("light");
-                    onOpenBill(bill);
-                  }}
-                  className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors duration-150 active:bg-neutral-tint"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[15px] font-semibold text-tg-text truncate">
-                        {bill.merchant_name || "Untitled Receipt"}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[12px] text-tg-hint mt-0.5">
-                      <span>{formatShortDate(bill.created_at)}</span>
-                      <span>·</span>
-                      <span className="tabular-nums">{bill.claimed_percentage}% claimed</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[15px] font-semibold tabular-nums text-tg-text">
-                      {formatMinor(bill.grand_total_minor, bill.currency_code)}
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-tg-hint" />
-                  </div>
-                </button>
-              );
-            })}
+            {bills.map((bill) => (
+              <SwipeableBillRow
+                key={bill.id}
+                bill={bill}
+                isOpen={swipedBillId === bill.id}
+                isDeleting={deletingBillId === bill.id}
+                onOpenSwipe={() => setSwipedBillId(bill.id)}
+                onCloseSwipe={() =>
+                  setSwipedBillId((curr) => (curr === bill.id ? null : curr))
+                }
+                onSelect={() => {
+                  if (swipedBillId) {
+                    setSwipedBillId(null);
+                    return;
+                  }
+                  triggerHaptic("light");
+                  onOpenBill(bill);
+                }}
+                onDelete={async () => {
+                  triggerHaptic("medium");
+                  setDeletingBillId(bill.id);
+                  try {
+                    await onDeleteBill(bill);
+                  } finally {
+                    setDeletingBillId(null);
+                    setSwipedBillId((curr) => (curr === bill.id ? null : curr));
+                  }
+                }}
+              />
+            ))}
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+interface SwipeableBillRowProps {
+  bill: BillSummary;
+  isOpen: boolean;
+  isDeleting: boolean;
+  onOpenSwipe: () => void;
+  onCloseSwipe: () => void;
+  onSelect: () => void;
+  onDelete: () => Promise<void>;
+}
+
+function SwipeableBillRow({
+  bill,
+  isOpen,
+  isDeleting,
+  onOpenSwipe,
+  onCloseSwipe,
+  onSelect,
+  onDelete,
+}: SwipeableBillRowProps) {
+  const badge = STATUS_STYLES[bill.status];
+  const [dragOffset, setDragOffset] = useState<number | null>(null);
+  const suppressClickRef = useRef(false);
+  const gestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    baseOffset: number;
+    locked: "horizontal" | "vertical" | null;
+    moved: boolean;
+  } | null>(null);
+
+  const translateX = dragOffset !== null ? dragOffset : isOpen ? -SWIPE_ACTION_WIDTH : 0;
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isDeleting) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    gestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseOffset: isOpen ? -SWIPE_ACTION_WIDTH : 0,
+      locked: null,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+
+    if (!g.locked) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        g.locked = "vertical";
+        return;
+      }
+      g.locked = "horizontal";
+      g.moved = true;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture is unsupported
+      }
+    }
+
+    if (g.locked !== "horizontal") return;
+    const next = Math.max(-SWIPE_ACTION_WIDTH - 16, Math.min(0, g.baseOffset + dx));
+    setDragOffset(next);
+  };
+
+  const finishGesture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    const wasHorizontal = g.locked === "horizontal";
+    const finalX = dragOffset ?? g.baseOffset;
+    gestureRef.current = null;
+    setDragOffset(null);
+
+    if (wasHorizontal) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 250);
+      if (finalX <= -(SWIPE_ACTION_WIDTH / 2)) {
+        if (!isOpen) triggerHaptic("light");
+        onOpenSwipe();
+      } else {
+        onCloseSwipe();
+      }
+    }
+  };
+
+  return (
+    <div className="relative overflow-hidden bg-danger">
+      {/* Revealed Delete Action */}
+      <button
+        type="button"
+        disabled={isDeleting}
+        onClick={() => void onDelete()}
+        className="absolute inset-y-0 right-0 w-[84px] bg-danger text-white flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold active:opacity-85 disabled:opacity-60"
+        aria-label={`Delete ${bill.merchant_name || "receipt"}`}
+      >
+        <Trash2 className="w-4 h-4" />
+        <span>{isDeleting ? "..." : "Delete"}</span>
+      </button>
+
+      {/* Foreground Bill Row */}
+      <div
+        role="button"
+        tabIndex={0}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishGesture}
+        onPointerCancel={finishGesture}
+        onClick={() => {
+          if (suppressClickRef.current || dragOffset !== null) return;
+          onSelect();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelect();
+          }
+        }}
+        style={{
+          transform: `translate3d(${translateX}px, 0, 0)`,
+          transition: dragOffset === null ? "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
+        }}
+        className="relative z-10 w-full bg-card px-4 py-3 flex items-center justify-between gap-3 text-left select-none touch-pan-y active:bg-neutral-tint"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="text-[15px] font-semibold text-tg-text truncate">
+              {bill.merchant_name || "Untitled Receipt"}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${badge.className}`}
+            >
+              {badge.label}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[12px] text-tg-hint mt-0.5">
+            <span>{formatShortDate(bill.created_at)}</span>
+            <span>·</span>
+            <span className="tabular-nums">{bill.claimed_percentage}% claimed</span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-[15px] font-semibold tabular-nums text-tg-text">
+            {formatMinor(bill.grand_total_minor, bill.currency_code)}
+          </span>
+          <ChevronRight className="w-4 h-4 text-tg-hint" />
+        </div>
+      </div>
     </div>
   );
 }

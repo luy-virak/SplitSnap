@@ -478,7 +478,13 @@ export async function buildBillDetail(
   };
 }
 
-export async function listUserBills(db: D1Database, userId: number, limit = 50) {
+export const MAX_BILLS_PER_USER = 8;
+
+export async function listUserBills(
+  db: D1Database,
+  userId: number,
+  limit = MAX_BILLS_PER_USER,
+) {
   const cutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const res = await db
     .prepare(
@@ -554,6 +560,96 @@ export async function listUserBills(db: D1Database, userId: number, limit = 50) 
   }
 
   return summaries;
+}
+
+export async function deleteBillById(
+  env: Env,
+  billId: string,
+  receiptImageUrl?: string | null,
+): Promise<void> {
+  let mediaUrl = receiptImageUrl;
+  if (mediaUrl === undefined) {
+    const row = await env.DB.prepare("SELECT receipt_image_url FROM bills WHERE id = ?")
+      .bind(billId)
+      .first<{ receipt_image_url: string | null }>();
+    mediaUrl = row?.receipt_image_url ?? null;
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM item_claims WHERE bill_item_id IN (
+         SELECT id FROM bill_items WHERE bill_id = ?
+       )`,
+    ).bind(billId),
+    env.DB.prepare("DELETE FROM bill_items WHERE bill_id = ?").bind(billId),
+    env.DB.prepare("DELETE FROM bill_settlements WHERE bill_id = ?").bind(billId),
+    env.DB.prepare("DELETE FROM bills WHERE id = ?").bind(billId),
+  ]);
+
+  if (mediaUrl && mediaUrl.startsWith("/uploads/")) {
+    const key = mediaUrl.slice("/uploads/".length);
+    try {
+      if (env.MEDIA_BUCKET) {
+        await env.MEDIA_BUCKET.delete(key);
+      } else {
+        await env.DB.prepare("DELETE FROM media_files WHERE key = ?").bind(key).run();
+      }
+    } catch {
+      // Non-fatal media cleanup failure
+    }
+  }
+}
+
+export async function pruneExcessBillsForHost(
+  env: Env,
+  hostId: number,
+  maxBills = MAX_BILLS_PER_USER,
+): Promise<number> {
+  const res = await env.DB.prepare(
+    `SELECT id, receipt_image_url FROM bills
+     WHERE host_telegram_id = ?
+     ORDER BY created_at DESC
+     LIMIT 100 OFFSET ?`,
+  )
+    .bind(hostId, maxBills)
+    .all<{ id: string; receipt_image_url: string | null }>();
+
+  const excess = res.results ?? [];
+  for (const row of excess) {
+    await deleteBillById(env, row.id, row.receipt_image_url);
+  }
+  return excess.length;
+}
+
+export async function deleteBillForUser(
+  env: Env,
+  billId: string,
+  userId: number,
+): Promise<"deleted" | "left" | "not_found"> {
+  const bill = await env.DB.prepare(
+    "SELECT id, host_telegram_id, receipt_image_url FROM bills WHERE id = ?",
+  )
+    .bind(billId)
+    .first<{ id: string; host_telegram_id: number; receipt_image_url: string | null }>();
+
+  if (!bill) return "not_found";
+
+  if (bill.host_telegram_id === userId) {
+    await deleteBillById(env, bill.id, bill.receipt_image_url);
+    return "deleted";
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM item_claims
+       WHERE user_telegram_id = ?
+         AND bill_item_id IN (SELECT id FROM bill_items WHERE bill_id = ?)`,
+    ).bind(userId, billId),
+    env.DB.prepare(
+      "DELETE FROM bill_settlements WHERE bill_id = ? AND user_telegram_id = ?",
+    ).bind(billId, userId),
+  ]);
+  return "left";
 }
 
 export async function purgeExpiredData(env: Env, retentionDays = 30): Promise<void> {

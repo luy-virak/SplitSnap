@@ -3,6 +3,7 @@ import {
   createBillFromOcr,
   formatSettlementSummaryHtml,
   listUserBills,
+  pruneExcessBillsForHost,
   saveMedia,
   upsertUser,
 } from "./db";
@@ -287,6 +288,7 @@ export async function handleTelegramUpdate(env: Env, update: TelegramUpdate): Pr
       );
       const receiptUrl = await saveMedia(env, rawBytes, "receipts", "image/jpeg");
       const billId = await createBillFromOcr(env.DB, user.telegram_id, ocr, receiptUrl);
+      await pruneExcessBillsForHost(env, user.telegram_id);
 
       const merchant = escapeHtml(ocr.merchant_name || "Untitled Receipt");
       const totalStr = escapeHtml(formatMinorAmount(ocr.grand_total_minor, ocr.currency_code));

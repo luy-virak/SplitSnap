@@ -1,18 +1,31 @@
 import type { Env, OCRReceiptResult, UserRow } from "./types";
 
-const RECEIPT_OCR_SYSTEM_PROMPT = `You are a precision receipt OCR and structured data extraction engine.
-Carefully inspect the receipt image, even if it is angled, crumpled, dimly lit, or contains mixed languages (such as Khmer and English, Thai, Vietnamese, Chinese, etc.).
+const RECEIPT_OCR_SYSTEM_PROMPT = `You are a precision receipt OCR and structured data extraction engine specialized in Southeast Asian, Cambodian (Khmer), and English POS thermal receipts.
+Carefully inspect the receipt image, even if it is angled, crumpled, faded, dimly lit, or contains Khmer (ភាសាខ្មែរ), English, or mixed Khmer/English text.
 
-Rules:
-1. Extract every purchased line item with its name, integer quantity (>= 1), unit_price_minor, and total_price_minor.
-2. Convert ALL monetary values to integer minor units (NEVER floats):
-   - For 2-decimal currencies (USD, EUR, GBP, SGD, THB, etc.), multiply by 100 (e.g., $12.50 -> 1250).
-   - For 0-decimal currencies (KHR, VND, JPY, KRW, IDR, etc.), use the exact integer amount (e.g., 45,000៛ -> 45000).
-   - If a receipt displays dual currencies (e.g., USD and KHR), pick the primary billing currency shown on the line items.
-3. Negative discount lines (e.g., "-$2.00", "Promo -10%", "(5.00)") MUST NOT be listed as negative line items; sum them into discount_minor as a POSITIVE integer minor unit value.
-4. Separate tax_minor (VAT/GST/Sales Tax) and service_charge_minor (Service Charge/Tip/Gratuity) accurately.
-5. subtotal_minor is the pre-tax/pre-service sum of items; grand_total_minor is the final payable amount printed on the receipt.
-6. Set confidence_score between 0.0 and 1.0 reflecting visual clarity and extraction certainty.
+KHMER & CAMBODIAN RECEIPT RULES:
+1. Khmer Numerals: Convert all Khmer digits (០=0, ១=1, ២=2, ៣=3, ៤=4, ៥=5, ៦=6, ៧=7, ៨=8, ៩=9) accurately into standard integer minor units.
+2. Khmer Receipt Vocabulary (DO NOT list totals, fees, cash tendered, or change as line items):
+   - Subtotal: សរុបរង / សរុបបឋម / Sub Total
+   - Grand Total: សរុប / សរុបទាំងអស់ / ទឹកប្រាក់ត្រូវបង់ / តម្លៃសរុប / Grand Total / Total
+   - Tax / VAT: ពន្ធ / អាករ / អាករលើតម្លៃបន្ថែម / VAT / Tax
+   - Service Charge: ថ្លៃសេវា / សេវាកម្ម / Service Charge / S.C.
+   - Discount: បញ្ចុះតម្លៃ / កាត់បន្ថយ / ប្រូម៉ូសិន / Discount / Promo
+   - ALWAYS IGNORE (never include in items or totals): ប្រាក់ទទួល (Cash Received/Tendered), ប្រាក់អាប់ (Change), អត្រាប្តូរប្រាក់ (Exchange Rate, e.g. 1$ = 4,100៛), receipt number, table number, cashier name.
+3. Dual Currency (USD + KHR on the same receipt):
+   - Cambodian receipts often show line items in ONE currency (e.g. USD "$3.50" or KHR "14,000៛") and print BOTH USD and KHR totals at the bottom.
+   - Pick the PRIMARY currency used on the line items (usually "USD" if items have decimals like 3.50, or "KHR" if items are whole thousands like 15,000៛).
+   - Convert ALL fields (items, subtotal, tax, service_charge, discount, grand_total) strictly in that SAME primary currency. NEVER mix USD and KHR in the same JSON. Ignore the secondary converted total line.
+4. Minor Units (INTEGER ONLY — NEVER FLOATS):
+   - For 2-decimal currencies (USD, EUR, GBP, SGD, THB): multiply by 100 (e.g. $12.50 -> 1250, $0.75 -> 75).
+   - For 0-decimal currencies (KHR, VND, JPY, KRW, IDR): use the exact integer amount (e.g. 45,000៛ -> 45000, ៦,៥០០៛ -> 6500).
+5. Line Items & Dish Names:
+   - Preserve exact Khmer Unicode dish names cleanly (or "Khmer / English" if both are printed on the receipt). Do not invent garbled Romanization.
+   - Verify each line: quantity * unit_price_minor should equal total_price_minor.
+   - Negative discount lines (e.g. "-$2.00", "-5,000៛", "Discount -10%") MUST NOT be listed as negative line items; sum them into discount_minor as a POSITIVE integer.
+6. Self-Check Before Outputting:
+   - Verify that sum(item.total_price_minor) + tax_minor + service_charge_minor - discount_minor == grand_total_minor.
+   - Set confidence_score between 0.0 and 1.0 reflecting visual clarity and extraction certainty.
 7. Return ONLY valid JSON matching the required schema.`;
 
 const GEMINI_RESPONSE_SCHEMA = {
@@ -134,7 +147,7 @@ function sanitizeOcrResult(raw: unknown): OCRReceiptResult {
       const qty = Math.max(1, Math.round(Number(it.quantity ?? 1) || 1));
       const unit = Math.max(0, Math.round(Number(it.unit_price_minor ?? 0) || 0));
       const total = Math.max(0, Math.round(Number(it.total_price_minor ?? unit * qty) || 0));
-      const name = String(it.name ?? "").trim();
+      const name = String(it.name ?? "").normalize("NFC").trim();
       return { name, quantity: qty, unit_price_minor: unit, total_price_minor: total };
     })
     .filter((i) => i.name.length > 0);
@@ -142,9 +155,9 @@ function sanitizeOcrResult(raw: unknown): OCRReceiptResult {
   return {
     merchant_name:
       typeof obj.merchant_name === "string" && obj.merchant_name.trim()
-        ? obj.merchant_name.trim()
+        ? obj.merchant_name.normalize("NFC").trim()
         : null,
-    receipt_date: typeof obj.receipt_date === "string" ? obj.receipt_date : null,
+    receipt_date: typeof obj.receipt_date === "string" ? obj.receipt_date.trim() : null,
     currency_code:
       typeof obj.currency_code === "string" && obj.currency_code.trim().length >= 3
         ? obj.currency_code.trim().toUpperCase().slice(0, 8)
@@ -159,10 +172,33 @@ function sanitizeOcrResult(raw: unknown): OCRReceiptResult {
   };
 }
 
+function computeMathMismatch(res: OCRReceiptResult): number {
+  const itemsSum = res.items.reduce((acc, i) => acc + i.total_price_minor, 0);
+  const computed = itemsSum + res.tax_minor + res.service_charge_minor - res.discount_minor;
+  return res.grand_total_minor - computed;
+}
+
+function buildCorrectionPrompt(previous: OCRReceiptResult, mismatch: number): string {
+  return (
+    `${RECEIPT_OCR_SYSTEM_PROMPT}\n\n` +
+    `SELF-CORRECTION PASS:\n` +
+    `Your previous extraction had a math mismatch of ${mismatch} minor units ` +
+    `(grand_total_minor=${previous.grand_total_minor}, currency=${previous.currency_code}).\n` +
+    `Previous JSON: ${JSON.stringify(previous)}\n` +
+    `Carefully re-inspect the image for:\n` +
+    `- Misread Khmer digits (០-៩) or blurred quantities/prices\n` +
+    `- Missing line items or duplicated subtotal/total/cash-tendered (ប្រាក់ទទួល)/change (ប្រាក់អាប់) rows\n` +
+    `- Dual-currency USD/KHR confusion (keep ALL amounts in one primary currency)\n` +
+    `- Missed discounts (បញ្ចុះតម្លៃ), tax (ពន្ធ/VAT), or service charge (ថ្លៃសេវា)\n` +
+    `Return the corrected JSON only.`
+  );
+}
+
 async function callGemini(
   env: Env,
   bytes: Uint8Array,
   mimeType: string,
+  prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
 ): Promise<OCRReceiptResult> {
   if (!env.GEMINI_API_KEY) throw new OCRProviderError("GEMINI_API_KEY is not configured");
   const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
@@ -178,7 +214,7 @@ async function callGemini(
         {
           parts: [
             { inline_data: { mime_type: mimeType, data: uint8ToBase64(bytes) } },
-            { text: RECEIPT_OCR_SYSTEM_PROMPT },
+            { text: prompt },
           ],
         },
       ],
@@ -207,6 +243,7 @@ async function callOpenRouter(
   env: Env,
   bytes: Uint8Array,
   mimeType: string,
+  prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
 ): Promise<OCRReceiptResult> {
   if (!env.OPENROUTER_API_KEY) throw new OCRProviderError("OPENROUTER_API_KEY is not configured");
 
@@ -224,7 +261,7 @@ async function callOpenRouter(
         {
           role: "user",
           content: [
-            { type: "text", text: RECEIPT_OCR_SYSTEM_PROMPT },
+            { type: "text", text: prompt },
             { type: "image_url", image_url: { url: dataUrl } },
           ],
         },
@@ -254,6 +291,28 @@ async function callOpenRouter(
   return sanitizeOcrResult(parsed);
 }
 
+async function runWithProviderFailover(
+  env: Env,
+  bytes: Uint8Array,
+  mimeType: string,
+  prompt: string,
+): Promise<OCRReceiptResult> {
+  try {
+    return await callGemini(env, bytes, mimeType, prompt);
+  } catch (err) {
+    if (env.OPENROUTER_API_KEY) {
+      try {
+        return await callOpenRouter(env, bytes, mimeType, prompt);
+      } catch (fallbackErr) {
+        throw new OCRProviderError(
+          `Both Gemini and OpenRouter failover failed: ${String(fallbackErr)}`,
+        );
+      }
+    }
+    throw err instanceof OCRProviderError ? err : new OCRProviderError(String(err));
+  }
+}
+
 export async function extractReceiptWithCache(
   env: Env,
   bytes: Uint8Array,
@@ -277,24 +336,29 @@ export async function extractReceiptWithCache(
 
   if (currentCount >= limit) {
     throw new DailyScanQuotaError(
-      `Daily live scan limit reached (${limit} scans/day). Try Demo Mode or scan again tomorrow.`,
+      `Daily live scan limit reached (${limit} scans/day). Scan again tomorrow.`,
     );
   }
 
-  let result: OCRReceiptResult;
-  try {
-    result = await callGemini(env, bytes, mimeType);
-  } catch (err) {
-    if (env.OPENROUTER_API_KEY) {
-      try {
-        result = await callOpenRouter(env, bytes, mimeType);
-      } catch (fallbackErr) {
-        throw new OCRProviderError(
-          `Both Gemini and OpenRouter failover failed: ${String(fallbackErr)}`,
-        );
+  // Pass 1: Primary Gemini extraction (with automatic OpenRouter failover on error)
+  let best = await runWithProviderFailover(env, bytes, mimeType, RECEIPT_OCR_SYSTEM_PROMPT);
+  const mismatch = computeMathMismatch(best);
+
+  // Pass 2: Automatic self-correction when math doesn't add up or confidence is low
+  if ((mismatch !== 0 || best.confidence_score < 0.78) && best.items.length > 0) {
+    const correctionPrompt = buildCorrectionPrompt(best, mismatch);
+    try {
+      const retry = await runWithProviderFailover(env, bytes, mimeType, correctionPrompt);
+      const retryMismatch = computeMathMismatch(retry);
+      if (
+        Math.abs(retryMismatch) < Math.abs(mismatch) ||
+        (Math.abs(retryMismatch) === Math.abs(mismatch) &&
+          retry.confidence_score > best.confidence_score)
+      ) {
+        best = retry;
       }
-    } else {
-      throw err instanceof OCRProviderError ? err : new OCRProviderError(String(err));
+    } catch {
+      // Keep Pass 1 result if self-correction pass fails
     }
   }
 
@@ -305,8 +369,8 @@ export async function extractReceiptWithCache(
     ).bind(currentCount + 1, today, user.telegram_id),
     env.DB.prepare(
       "INSERT OR REPLACE INTO ocr_cache (sha256, result_json, created_at) VALUES (?, ?, ?)",
-    ).bind(hash, JSON.stringify(result), new Date().toISOString()),
+    ).bind(hash, JSON.stringify(best), new Date().toISOString()),
   ]);
 
-  return { result, fromCache: false };
+  return { result: best, fromCache: false };
 }

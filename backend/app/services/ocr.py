@@ -25,20 +25,28 @@ MAX_IMAGE_WIDTH = 1600
 SUPPORTED_PIL_FORMATS = {"JPEG", "PNG", "WEBP"}
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-RECEIPT_OCR_SYSTEM_PROMPT = """You are a precision receipt OCR and structured data extraction engine.
-Carefully inspect the receipt image, even if it is angled, crumpled, dimly lit, or contains mixed languages (such as Khmer and English, Thai, Vietnamese, Chinese, etc.).
+RECEIPT_OCR_SYSTEM_PROMPT = """You are a precision receipt OCR and structured data extraction engine specialized in Southeast Asian, Cambodian (Khmer), and English POS thermal receipts.
+Carefully inspect the receipt image, even if it is angled, crumpled, faded, dimly lit, or contains Khmer (ភាសាខ្មែរ), English, or mixed Khmer/English text.
 
-Rules:
-1. Extract every purchased line item with its name, integer quantity (>= 1), unit_price_minor, and total_price_minor.
-2. Convert ALL monetary values to integer minor units (NEVER floats):
-   - For 2-decimal currencies (USD, EUR, GBP, SGD, THB, etc.), multiply by 100 (e.g., $12.50 -> 1250).
-   - For 0-decimal currencies (KHR, VND, JPY, KRW, IDR, etc.), use the exact integer amount (e.g., 45,000៛ -> 45000).
-   - If a receipt displays dual currencies (e.g., USD and KHR), pick the primary billing currency shown on the line items.
-3. Negative discount lines (e.g., "-$2.00", "Promo -10%", "(5.00)") MUST NOT be listed as negative line items; sum them into `discount_minor` as a POSITIVE integer minor unit value.
-4. Separate `tax_minor` (VAT/GST/Sales Tax) and `service_charge_minor` (Service Charge/Tip/Gratuity) accurately.
-5. `subtotal_minor` is the pre-tax/pre-service sum of items; `grand_total_minor` is the final payable amount printed on the receipt.
-6. Set `confidence_score` between 0.0 and 1.0 reflecting visual clarity and extraction certainty.
-7. Return ONLY valid JSON matching the required schema."""
+KHMER & CAMBODIAN RECEIPT RULES:
+1. Khmer Numerals: Convert all Khmer digits (០=0, ១=1, ២=2, ៣=3, ៤=4, ៥=5, ៦=6, ៧=7, ៨=8, ៩=9) accurately into standard integer minor units.
+2. Khmer Receipt Vocabulary (DO NOT list totals, fees, cash tendered, or change as line items):
+   - Subtotal: សរុបរង / សរុបបឋម / Sub Total
+   - Grand Total: សរុប / សរុបទាំងអស់ / ទឹកប្រាក់ត្រូវបង់ / តម្លៃសរុប / Grand Total / Total
+   - Tax / VAT: ពន្ធ / អាករ / អាករលើតម្លៃបន្ថែម / VAT / Tax
+   - Service Charge: ថ្លៃសេវា / សេវាកម្ម / Service Charge / S.C.
+   - Discount: បញ្ចុះតម្លៃ / កាត់បន្ថយ / ប្រូម៉ូសិន / Discount / Promo
+   - ALWAYS IGNORE: ប្រាក់ទទួល (Cash Received), ប្រាក់អាប់ (Change), អត្រាប្តូរប្រាក់ (Exchange Rate, e.g. 1$ = 4,100៛).
+3. Dual Currency (USD + KHR on the same receipt):
+   - Pick the PRIMARY currency used on the line items (USD if items have decimals like 3.50, or KHR if items are whole thousands like 15,000៛).
+   - Express ALL fields strictly in that SAME primary currency. NEVER mix USD and KHR. Ignore the secondary converted total line.
+4. Minor Units (INTEGER ONLY — NEVER FLOATS):
+   - For 2-decimal currencies (USD, EUR, GBP, SGD, THB): multiply by 100 (e.g., $12.50 -> 1250).
+   - For 0-decimal currencies (KHR, VND, JPY, KRW, IDR): use the exact integer amount (e.g., 45,000៛ -> 45000).
+5. Preserve exact Khmer Unicode dish names cleanly (or Khmer / English if both are printed).
+6. Negative discount lines MUST NOT be listed as negative line items; sum them into `discount_minor` as a POSITIVE integer.
+7. Verify sum(items) + tax_minor + service_charge_minor - discount_minor == grand_total_minor and set `confidence_score` between 0.0 and 1.0.
+8. Return ONLY valid JSON matching the required schema."""
 
 
 class InvalidImageError(Exception):

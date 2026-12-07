@@ -99,7 +99,8 @@ export const api = {
   listBills: () => apiFetch<BillSummary[]>("/api/bills"),
 
   scanReceipt: async (file: File) => {
-    const compressed = await compressImageForUpload(file, 1600, 0.85);
+    // Keep 2048px / 0.90 quality so Khmer subscripts and fine thermal text stay razor-sharp
+    const compressed = await compressImageForUpload(file, 2048, 0.9);
     const form = new FormData();
     form.append("file", compressed);
     return apiFetch<BillDetail>("/api/bills/scan", { method: "POST", body: form });

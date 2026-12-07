@@ -78,3 +78,13 @@ CREATE TABLE IF NOT EXISTS media_files (
   data BLOB NOT NULL,
   created_at TEXT NOT NULL
 );
+
+-- Active-learning Merchant Menu Memory ($0 auto-correction of recurring Khmer/English dish names)
+CREATE TABLE IF NOT EXISTS merchant_menu_corrections (
+  merchant_key TEXT NOT NULL,
+  raw_name TEXT NOT NULL,
+  corrected_name TEXT NOT NULL,
+  use_count INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (merchant_key, raw_name)
+);

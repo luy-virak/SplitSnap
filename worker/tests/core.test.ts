@@ -170,4 +170,34 @@ describe("Cloudflare Worker Khmer Unicode Normalizer & Deterministic Validator",
     expect(report.math_mismatch_minor).toBe(7000);
     expect(report.critical_low_confidence).toContain("grand_total_minor");
   });
+
+  it("auto-repairs 3-column Cambodian POS receipts where Amount was multiplied by quantity", () => {
+    // Exact Morodok Khmer Restaurant case: Water x4 printed 4,000៛ (total), Beer x3 printed 18,000៛ (total)
+    const repaired = postprocessOcrResult({
+      merchant_name: "MORODOK KHMER RESTAURANT",
+      receipt_date: null,
+      currency_code: "KHR",
+      items: [
+        { name: "ត្រីអាំង / Grilled Fish", quantity: 1, unit_price_minor: 28000, total_price_minor: 28000 },
+        { name: "សម្លម្ជូរគ្រឿង / Sour Soup", quantity: 1, unit_price_minor: 20000, total_price_minor: 20000 },
+        { name: "ឆាក្តាមម្រេចខ្ចី / Fried Crab", quantity: 1, unit_price_minor: 48000, total_price_minor: 48000 },
+        { name: "បាយស / White Rice", quantity: 1, unit_price_minor: 8000, total_price_minor: 8000 },
+        { name: "ទឹកបរិសុទ្ធ / Water", quantity: 4, unit_price_minor: 4000, total_price_minor: 16000 },
+        { name: "ស្រាបៀរអង្គរ / Angkor Beer", quantity: 3, unit_price_minor: 18000, total_price_minor: 54000 },
+      ],
+      subtotal_minor: 174000,
+      tax_minor: 0,
+      service_charge_minor: 0,
+      discount_minor: 0,
+      grand_total_minor: 126000,
+      confidence_score: 0.92,
+    });
+
+    const report = validateOcrReceipt(repaired);
+    expect(report.is_valid).toBe(true);
+    expect(report.math_mismatch_minor).toBe(0);
+    expect(repaired.subtotal_minor).toBe(126000);
+    expect(repaired.items[4]).toMatchObject({ quantity: 4, unit_price_minor: 1000, total_price_minor: 4000 });
+    expect(repaired.items[5]).toMatchObject({ quantity: 3, unit_price_minor: 6000, total_price_minor: 18000 });
+  });
 });

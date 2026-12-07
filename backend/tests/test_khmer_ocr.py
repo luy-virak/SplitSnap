@@ -161,3 +161,37 @@ def test_eval_scorer_treats_visually_identical_khmer_as_zero_cer() -> None:
     assert metrics["cer"] == 0.0
     assert metrics["field_exact"] == 1.0
     assert metrics["total_exact"] == 1.0
+
+
+def test_three_column_pos_auto_repair_matches_exact_grand_total() -> None:
+    from app.services.preprocess import split_long_receipt_strips
+
+    raw_ocr = OCRReceiptResult(
+        merchant_name="MORODOK KHMER RESTAURANT",
+        currency_code="KHR",
+        items=[
+            OCRLineItem(name="ត្រីអាំង", quantity=1, unit_price_minor=28000, total_price_minor=28000),
+            OCRLineItem(name="សម្លម្ជូរគ្រឿង", quantity=1, unit_price_minor=20000, total_price_minor=20000),
+            OCRLineItem(name="ឆាក្តាមម្រេចខ្ចី", quantity=1, unit_price_minor=48000, total_price_minor=48000),
+            OCRLineItem(name="បាយស", quantity=1, unit_price_minor=8000, total_price_minor=8000),
+            OCRLineItem(name="ទឹកបរិសុទ្ធ", quantity=4, unit_price_minor=4000, total_price_minor=16000),
+            OCRLineItem(name="ស្រាបៀរអង្គរ", quantity=3, unit_price_minor=18000, total_price_minor=54000),
+        ],
+        subtotal_minor=174000,
+        grand_total_minor=126000,
+    )
+    repaired = postprocess_ocr_result(raw_ocr)
+    report = validate_ocr_receipt(repaired)
+    assert report.is_valid is True
+    assert report.math_mismatch_minor == 0
+    assert repaired.items[4].unit_price_minor == 1000
+    assert repaired.items[4].total_price_minor == 4000
+    assert repaired.items[5].unit_price_minor == 6000
+    assert repaired.items[5].total_price_minor == 18000
+
+    # Verify tall receipt vertical strip splitter
+    tall = Image.new("RGB", (500, 1500), (240, 240, 240))
+    buf = io.BytesIO()
+    tall.save(buf, format="JPEG")
+    strips = split_long_receipt_strips(buf.getvalue())
+    assert len(strips) == 2

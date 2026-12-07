@@ -1,3 +1,4 @@
+import { applyMerchantMenuCorrections } from "./db";
 import { postprocessOcrResult, validateOcrReceipt, type ValidationReport } from "./postprocess";
 import type { Env, OCRReceiptResult, UserRow } from "./types";
 
@@ -17,7 +18,8 @@ STEP 2 — PARSE STRICT INTEGER MINOR UNITS:
    - Discount: បញ្ចុះតម្លៃ / កាត់បន្ថយ / ប្រូម៉ូសិន (sum negative discounts into positive discount_minor)
    - IGNORE completely: ប្រាក់ទទួល (Cash Received), ប្រាក់អាប់ (Change), អត្រាប្តូរប្រាក់ (Exchange Rate).
 3. Dual currency (USD + KHR): pick the PRIMARY currency of line items (USD cents * 100, or KHR whole riel). Never mix USD and KHR; ignore the secondary converted total.
-4. Flag any smudged, cut-off, or uncertain Khmer text/numbers in low_confidence_fields (e.g. "grand_total_minor", "items[0].name", "items[2].total_price_minor") instead of guessing.`;
+4. 3-Column POS Receipts (Item | Qty | Amount): if a receipt prints only ONE price column (Amount), that number is the LINE TOTAL (total_price_minor), so unit_price_minor = total_price_minor / quantity. Do NOT multiply it by quantity again.
+5. Flag any smudged, cut-off, or uncertain Khmer text/numbers in low_confidence_fields (e.g. "grand_total_minor", "items[0].name", "items[2].total_price_minor") instead of guessing.`;
 
 const GEMINI_RESPONSE_SCHEMA = {
   type: "OBJECT",
@@ -191,9 +193,10 @@ async function callGemini(
   mimeType: string,
   prompt: string = RECEIPT_OCR_SYSTEM_PROMPT,
   timeoutMs = 18_000,
+  modelOverride?: string,
 ): Promise<OCRReceiptResult> {
   if (!env.GEMINI_API_KEY) throw new OCRProviderError("GEMINI_API_KEY is not configured");
-  const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const model = modelOverride || env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model,
   )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
@@ -359,11 +362,30 @@ export async function extractReceiptWithCache(
   const pass1Ms = Date.now() - t0;
   let bestReport = validateOcrReceipt(best);
 
-  // Pass 2: One targeted verification retry if deterministic validation fails (and within budget)
+  // Pass 2: One targeted verification retry with model escalation (stronger Gemini or OpenRouter second opinion)
   if (bestReport.needs_retry && pass1Ms < 9_000) {
     const correctionPrompt = buildCorrectionPrompt(best, bestReport);
     try {
-      const retry = await runWithProviderFailover(env, bytes, mimeType, correctionPrompt, 10_000);
+      let retry: OCRReceiptResult;
+      if (env.GEMINI_ESCALATION_MODEL?.trim()) {
+        retry = await callGemini(
+          env,
+          bytes,
+          mimeType,
+          correctionPrompt,
+          10_000,
+          env.GEMINI_ESCALATION_MODEL.trim(),
+        );
+      } else if (env.OPENROUTER_API_KEY) {
+        try {
+          retry = await callOpenRouter(env, bytes, mimeType, correctionPrompt, 10_000);
+        } catch {
+          retry = await callGemini(env, bytes, mimeType, correctionPrompt, 10_000);
+        }
+      } else {
+        retry = await callGemini(env, bytes, mimeType, correctionPrompt, 10_000);
+      }
+
       const retryReport = validateOcrReceipt(retry);
       if (isBetterCandidate(retry, retryReport, best, bestReport)) {
         best = retry;
@@ -373,6 +395,9 @@ export async function extractReceiptWithCache(
       // Retain Pass 1 result if retry fails or times out
     }
   }
+
+  // Apply learned Merchant Menu Memory corrections ($0 active learning)
+  best = await applyMerchantMenuCorrections(env.DB, best);
 
   await env.DB.batch([
     env.DB.prepare(

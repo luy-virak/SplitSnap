@@ -202,3 +202,33 @@ def preprocess_receipt_image(
         raise
     except (UnidentifiedImageError, OSError) as exc:
         raise InvalidImageError("File is not a valid JPEG, PNG, or WebP image") from exc
+
+
+def split_long_receipt_strips(
+    raw_bytes: bytes,
+    *,
+    aspect_threshold: float = 2.4,
+    overlap_ratio: float = 0.10,
+    jpeg_quality: int = 90,
+) -> list[bytes]:
+    """Split very tall receipts (e.g. long supermarket slips where height/width > 2.4)
+    into 2 overlapping vertical strips so small Khmer/English glyphs keep full pixel density.
+    Returns `[raw_bytes]` unchanged when the receipt is normal height.
+    """
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        oriented = ImageOps.exif_transpose(img).convert("RGB")
+        w, h = oriented.size
+        if w == 0 or (h / w) <= aspect_threshold:
+            return [raw_bytes]
+
+        mid = h // 2
+        overlap_px = max(20, round(h * overlap_ratio / 2))
+        top_box = (0, 0, w, min(h, mid + overlap_px))
+        bot_box = (0, max(0, mid - overlap_px), w, h)
+
+        strips: list[bytes] = []
+        for box in (top_box, bot_box):
+            buf = io.BytesIO()
+            oriented.crop(box).save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+            strips.append(buf.getvalue())
+        return strips

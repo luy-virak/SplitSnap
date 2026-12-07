@@ -48,7 +48,8 @@ STEP 2 — PARSE STRICT INTEGER MINOR UNITS:
    - Discount: បញ្ចុះតម្លៃ / កាត់បន្ថយ / ប្រូម៉ូសិន (sum negative discounts into positive `discount_minor`)
    - IGNORE completely: ប្រាក់ទទួល (Cash Received), ប្រាក់អាប់ (Change), អត្រាប្តូរប្រាក់ (Exchange Rate).
 3. Dual currency (USD + KHR): pick the PRIMARY currency of line items (USD cents * 100, or KHR whole riel). Never mix USD and KHR; ignore the secondary converted total.
-4. Flag any smudged, cut-off, or uncertain Khmer text/numbers in `low_confidence_fields` (e.g. "grand_total_minor", "items[0].name") instead of guessing."""
+4. 3-Column POS Receipts (Item | Qty | Amount): if a receipt prints only ONE price column (Amount), that number is the LINE TOTAL (`total_price_minor`), so `unit_price_minor = total_price_minor / quantity`. Do NOT multiply it by quantity again.
+5. Flag any smudged, cut-off, or uncertain Khmer text/numbers in `low_confidence_fields` (e.g. "grand_total_minor", "items[0].name") instead of guessing."""
 
 
 class DailyScanQuotaExceededError(Exception):

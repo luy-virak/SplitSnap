@@ -1,4 +1,5 @@
 import { buildTmeDeepLink, escapeHtml, formatMinorAmount, generateBillId } from "./formatters";
+import { normalizeKhmerText } from "./postprocess";
 import { calculateSettlement } from "./settlement";
 import type { TelegramUserData } from "./telegramAuth";
 import type {
@@ -625,4 +626,68 @@ export function formatSettlementSummaryHtml(detail: BillDetailPayload): string {
   }
 
   return lines.join("\n");
+}
+
+
+export async function recordMerchantMenuCorrection(
+  db: D1Database,
+  merchantName: string | null,
+  rawName: string,
+  correctedName: string,
+): Promise<void> {
+  if (!merchantName) return;
+  const merchantKey = normalizeKhmerText(merchantName).toLowerCase();
+  const normRaw = normalizeKhmerText(rawName);
+  const normCorrected = normalizeKhmerText(correctedName);
+  if (!merchantKey || !normRaw || !normCorrected || normRaw === normCorrected) return;
+
+  try {
+    await db
+      .prepare(
+        `INSERT INTO merchant_menu_corrections (merchant_key, raw_name, corrected_name, use_count, updated_at)
+         VALUES (?, ?, ?, 1, ?)
+         ON CONFLICT(merchant_key, raw_name)
+         DO UPDATE SET corrected_name = excluded.corrected_name,
+                       use_count = merchant_menu_corrections.use_count + 1,
+                       updated_at = excluded.updated_at`,
+      )
+      .bind(merchantKey, normRaw, normCorrected, new Date().toISOString())
+      .run();
+  } catch {
+    // Non-fatal if table is still migrating
+  }
+}
+
+export async function applyMerchantMenuCorrections(
+  db: D1Database,
+  ocr: OCRReceiptResult,
+): Promise<OCRReceiptResult> {
+  if (!ocr.merchant_name || ocr.items.length === 0) return ocr;
+  const merchantKey = normalizeKhmerText(ocr.merchant_name).toLowerCase();
+  if (!merchantKey) return ocr;
+
+  try {
+    const res = await db
+      .prepare(
+        "SELECT raw_name, corrected_name FROM merchant_menu_corrections WHERE merchant_key = ?",
+      )
+      .bind(merchantKey)
+      .all<{ raw_name: string; corrected_name: string }>();
+
+    const rows = res.results ?? [];
+    if (rows.length === 0) return ocr;
+
+    const map = new Map<string, string>();
+    for (const r of rows) map.set(r.raw_name, r.corrected_name);
+
+    return {
+      ...ocr,
+      items: ocr.items.map((item) => {
+        const fixed = map.get(normalizeKhmerText(item.name));
+        return fixed ? { ...item, name: fixed } : item;
+      }),
+    };
+  } catch {
+    return ocr;
+  }
 }

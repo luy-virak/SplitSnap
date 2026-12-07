@@ -8,6 +8,7 @@ import {
   getMedia,
   listUserBills,
   purgeExpiredData,
+  recordMerchantMenuCorrection,
   saveMedia,
   toUserPublic,
   upsertUser,
@@ -407,6 +408,12 @@ app.patch("/api/bills/:billId/items/:itemId", async (c) => {
   )
     .bind(nextName, nextQty, nextUnit, nextTotal, nextSort, itemId)
     .run();
+
+  if (body.name !== undefined && nextName !== item.name && bill.merchant_name) {
+    c.executionCtx.waitUntil(
+      recordMerchantMenuCorrection(c.env.DB, bill.merchant_name, item.name, nextName),
+    );
+  }
 
   const detail = await snapshotAndBroadcast(c, billId);
   return c.json(detail);

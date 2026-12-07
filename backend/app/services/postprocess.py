@@ -109,8 +109,40 @@ class ValidationReport:
     critical_low_confidence: tuple[str, ...]
 
 
+def _repair_three_column_pos_totals(data: dict[str, object]) -> None:
+    """Detect & repair 3-column POS receipts (Item | Qty | LineTotal) where the model
+    treated the printed line total as a unit price and multiplied it by quantity.
+    """
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        return
+    grand_total = int(data.get("grand_total_minor", 0))
+    if grand_total <= 0 or not any(int(i["quantity"]) > 1 for i in items):
+        return
+
+    tax = int(data.get("tax_minor", 0))
+    service = int(data.get("service_charge_minor", 0))
+    discount = int(data.get("discount_minor", 0))
+
+    current_sum = sum(int(i["total_price_minor"]) for i in items)
+    if current_sum + tax + service - discount == grand_total:
+        return
+
+    alt_sum = sum(int(i["unit_price_minor"]) for i in items)
+    if alt_sum + tax + service - discount != grand_total:
+        return
+
+    for item in items:
+        qty = int(item["quantity"])
+        if qty > 1:
+            line_total = int(item["unit_price_minor"])
+            item["total_price_minor"] = line_total
+            item["unit_price_minor"] = round(line_total / qty)
+    data["subtotal_minor"] = alt_sum
+
+
 def postprocess_ocr_result[T: BaseModel](result: T) -> T:
-    """Apply canonical Khmer Unicode normalization & currency/date cleanup to an OCRReceiptResult."""
+    """Apply canonical Khmer Unicode normalization, 3-column POS repair & currency/date cleanup."""
     data = result.model_dump()
     if "raw_lines" in data and isinstance(data["raw_lines"], list):
         data["raw_lines"] = [
@@ -136,6 +168,7 @@ def postprocess_ocr_result[T: BaseModel](result: T) -> T:
             }
         )
     data["items"] = clean_items
+    _repair_three_column_pos_totals(data)
 
     if "low_confidence_fields" in data and isinstance(data["low_confidence_fields"], list):
         data["low_confidence_fields"] = [

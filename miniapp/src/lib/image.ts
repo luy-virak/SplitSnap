@@ -48,7 +48,11 @@ export async function compressImageForUpload(
 
   try {
     const { source, width: srcW, height: srcH, cleanup } = await loadDrawableImage(file);
-    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+    // Allow tall supermarket receipts (height > 2x width) to keep up to 2400px vertical resolution
+    const isTallReceipt = srcW > 0 && srcH / srcW > 2.0;
+    const effectiveMaxEdge = isTallReceipt ? Math.max(maxWidth, 2400) : maxWidth;
+    const longest = Math.max(srcW, srcH);
+    const scale = longest > effectiveMaxEdge ? effectiveMaxEdge / longest : 1;
     const width = Math.max(1, Math.round(srcW * scale));
     const height = Math.max(1, Math.round(srcH * scale));
 

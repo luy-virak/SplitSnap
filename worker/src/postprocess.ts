@@ -95,6 +95,44 @@ export function normalizeCurrencyCode(raw: string | null | undefined): string {
   return CURRENCY_ALIASES[cleaned] ?? (cleaned.length >= 3 ? cleaned.slice(0, 8) : "USD");
 }
 
+export function repairThreeColumnPosTotals(res: OCRReceiptResult): OCRReceiptResult {
+  if (res.items.length === 0 || res.grand_total_minor <= 0) return res;
+
+  const hasMultiQty = res.items.some((i) => i.quantity > 1);
+  if (!hasMultiQty) return res;
+
+  const currentItemsSum = res.items.reduce((acc, i) => acc + i.total_price_minor, 0);
+  const currentGrand =
+    currentItemsSum + res.tax_minor + res.service_charge_minor - res.discount_minor;
+
+  // Already exact — no repair needed
+  if (currentGrand === res.grand_total_minor) return res;
+
+  // Test 3-column POS hypothesis: the printed price column was ALREADY the line total,
+  // but the model put it in unit_price_minor and multiplied by quantity.
+  const altItemsSum = res.items.reduce((acc, i) => acc + i.unit_price_minor, 0);
+  const altGrand = altItemsSum + res.tax_minor + res.service_charge_minor - res.discount_minor;
+
+  if (altGrand !== res.grand_total_minor) return res;
+
+  const repairedItems = res.items.map((item) => {
+    if (item.quantity <= 1) return item;
+    const lineTotal = item.unit_price_minor;
+    const unitPrice = Math.round(lineTotal / item.quantity);
+    return {
+      ...item,
+      unit_price_minor: unitPrice,
+      total_price_minor: lineTotal,
+    };
+  });
+
+  return {
+    ...res,
+    items: repairedItems,
+    subtotal_minor: altItemsSum,
+  };
+}
+
 export function postprocessOcrResult(res: OCRReceiptResult): OCRReceiptResult {
   const normalizedItems = res.items
     .map((item) => ({
@@ -105,7 +143,7 @@ export function postprocessOcrResult(res: OCRReceiptResult): OCRReceiptResult {
     }))
     .filter((i) => i.name.length > 0);
 
-  return {
+  const normalized: OCRReceiptResult = {
     raw_lines: (res.raw_lines ?? []).map((line) => normalizeKhmerText(line)).filter(Boolean),
     merchant_name: res.merchant_name ? normalizeKhmerText(res.merchant_name) : null,
     receipt_date: res.receipt_date ? khmerDigitsToArabic(res.receipt_date).trim() : null,
@@ -121,6 +159,8 @@ export function postprocessOcrResult(res: OCRReceiptResult): OCRReceiptResult {
       .map((f) => f.trim())
       .filter(Boolean),
   };
+
+  return repairThreeColumnPosTotals(normalized);
 }
 
 export interface ValidationReport {

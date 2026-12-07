@@ -10,6 +10,7 @@ export interface Env {
   MINIAPP_URL: string;
   GEMINI_API_KEY: string;
   GEMINI_MODEL: string;
+  GEMINI_ESCALATION_MODEL?: string;
   OPENROUTER_API_KEY?: string;
   OPENROUTER_MODEL: string;
   DAILY_SCAN_LIMIT: string;

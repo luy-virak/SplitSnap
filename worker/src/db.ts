@@ -3,6 +3,7 @@ import { normalizeKhmerText } from "./postprocess";
 import { calculateSettlement } from "./settlement";
 import type { TelegramUserData } from "./telegramAuth";
 import type {
+  AiStatus,
   BillItemRow,
   BillRow,
   BillSettlementRow,
@@ -24,7 +25,41 @@ export function getDailyScanLimit(env?: Pick<Env, "DAILY_SCAN_LIMIT">): number {
   return Number.parseInt(env?.DAILY_SCAN_LIMIT || "10", 10) || 10;
 }
 
-export function toUserPublic(u: UserRow, dailyScanLimit?: number): UserPublic {
+const AI_STATUS_CACHE_KEY = "__system_ai_status__";
+const AI_HIGH_LOAD_TTL_MS = 2 * 60 * 1000; // Auto-recover to "ready" after 2 minutes
+
+export async function recordAiStatus(db: D1Database, status: AiStatus): Promise<void> {
+  try {
+    await db
+      .prepare("INSERT OR REPLACE INTO ocr_cache (sha256, result_json, created_at) VALUES (?, ?, ?)")
+      .bind(AI_STATUS_CACHE_KEY, JSON.stringify({ status }), new Date().toISOString())
+      .run();
+  } catch {
+    // Non-fatal telemetry write
+  }
+}
+
+export async function getAiStatus(db: D1Database): Promise<AiStatus> {
+  try {
+    const row = await db
+      .prepare("SELECT result_json, created_at FROM ocr_cache WHERE sha256 = ?")
+      .bind(AI_STATUS_CACHE_KEY)
+      .first<{ result_json: string; created_at: string }>();
+    if (!row) return "ready";
+    const parsed = JSON.parse(row.result_json) as { status?: AiStatus };
+    if (parsed.status !== "high_load") return "ready";
+    const ageMs = Date.now() - Date.parse(row.created_at);
+    return Number.isFinite(ageMs) && ageMs < AI_HIGH_LOAD_TTL_MS ? "high_load" : "ready";
+  } catch {
+    return "ready";
+  }
+}
+
+export function toUserPublic(
+  u: UserRow,
+  dailyScanLimit?: number,
+  aiStatus?: AiStatus,
+): UserPublic {
   const today = new Date().toISOString().slice(0, 10);
   const usedToday = u.last_scan_date === today ? u.daily_scan_count : 0;
   return {
@@ -35,6 +70,7 @@ export function toUserPublic(u: UserRow, dailyScanLimit?: number): UserPublic {
     payment_qr_url: u.payment_qr_url,
     daily_scan_count: usedToday,
     ...(dailyScanLimit !== undefined ? { daily_scan_limit: dailyScanLimit } : {}),
+    ...(aiStatus !== undefined ? { ai_status: aiStatus } : {}),
   };
 }
 

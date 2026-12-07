@@ -58,6 +58,7 @@ export function HomeView({
   const scansUsed = user?.daily_scan_count ?? 0;
   const scanLimit = user?.daily_scan_limit ?? 10;
   const scanLimitReached = scansUsed >= scanLimit;
+  const aiHighLoad = user?.ai_status === "high_load";
 
   const handleScanChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -89,10 +90,17 @@ export function HomeView({
             Snap a receipt, split with your group in seconds
           </p>
         </div>
-        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-success-tint text-success-text text-[11px] font-semibold">
-          <Sparkles className="w-3 h-3 text-success-accent" />
-          AI Ready
-        </span>
+        {aiHighLoad ? (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-tint text-amber-text text-[11px] font-semibold shrink-0">
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+            AI High Load
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-success-tint text-success-text text-[11px] font-semibold shrink-0">
+            <Sparkles className="w-3 h-3 text-success-accent shrink-0" />
+            AI Ready to Use
+          </span>
+        )}
       </header>
 
       {/* Primary Scan & Upload Card */}

@@ -6,11 +6,13 @@ import {
   createBillFromOcr,
   createDemoBill,
   deleteBillForUser,
+  getAiStatus,
   getDailyScanLimit,
   getMedia,
   listUserBills,
   pruneExcessBillsForHost,
   purgeExpiredData,
+  recordAiStatus,
   recordMerchantMenuCorrection,
   saveMedia,
   toUserPublic,
@@ -169,7 +171,10 @@ async function requireAuth(c: AppContext, next: () => Promise<void>) {
 app.use("/api/*", requireAuth);
 
 // --- User Routes ---
-app.get("/api/me", (c) => c.json(toUserPublic(c.get("user"), getDailyScanLimit(c.env))));
+app.get("/api/me", async (c) => {
+  const aiStatus = await getAiStatus(c.env.DB);
+  return c.json(toUserPublic(c.get("user"), getDailyScanLimit(c.env), aiStatus));
+});
 
 app.post("/api/me/payment-qr", async (c) => {
   const user = c.get("user");
@@ -247,6 +252,9 @@ app.post("/api/bills/scan", async (c) => {
     const res = await extractReceiptWithCache(c.env, bytes, safeMime, user);
     ocrResult = res.result;
     fromCache = res.fromCache;
+    if (!fromCache) {
+      c.executionCtx.waitUntil(recordAiStatus(c.env.DB, "ready"));
+    }
   } catch (err) {
     if (err instanceof DailyScanQuotaError) {
       return c.json({ detail: err.message }, 429);
@@ -261,6 +269,9 @@ app.post("/api/bills/scan", async (c) => {
         lower.includes("high demand") ||
         lower.includes("timeout") ||
         lower.includes("all configured ocr providers failed");
+      if (isBusy) {
+        c.executionCtx.waitUntil(recordAiStatus(c.env.DB, "high_load"));
+      }
       return c.json(
         {
           detail: isBusy

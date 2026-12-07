@@ -1,4 +1,5 @@
 export type BillStatus = "draft" | "claiming" | "settled";
+export type AiStatus = "ready" | "high_load";
 
 export interface UserPublic {
   telegram_id: number;
@@ -8,6 +9,7 @@ export interface UserPublic {
   payment_qr_url: string | null;
   daily_scan_count?: number;
   daily_scan_limit?: number;
+  ai_status?: AiStatus;
 }
 
 export interface ItemClaim {

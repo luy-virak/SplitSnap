@@ -31,6 +31,8 @@ export interface UserRow {
   last_scan_date: string | null;
 }
 
+export type AiStatus = "ready" | "high_load";
+
 export interface UserPublic {
   telegram_id: number;
   username: string | null;
@@ -39,6 +41,7 @@ export interface UserPublic {
   payment_qr_url: string | null;
   daily_scan_count?: number;
   daily_scan_limit?: number;
+  ai_status?: AiStatus;
 }
 
 export interface BillRow {

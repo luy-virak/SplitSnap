@@ -220,9 +220,19 @@ export function App() {
         .getMe()
         .then(setUser)
         .catch(() => {
-          // Non-blocking quota refresh
+          setUser((prev) => (prev ? { ...prev, ai_status: "ready" } : prev));
         });
     } catch (err) {
+      const msg = err instanceof ApiError || err instanceof Error ? err.message.toLowerCase() : "";
+      if (
+        msg.includes("busy") ||
+        msg.includes("high demand") ||
+        msg.includes("overloaded") ||
+        msg.includes("503") ||
+        msg.includes("timeout")
+      ) {
+        setUser((prev) => (prev ? { ...prev, ai_status: "high_load" } : prev));
+      }
       handleError(err, "Receipt scan failed");
     } finally {
       setScanning(false);

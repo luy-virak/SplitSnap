@@ -8,7 +8,12 @@ async function loadDrawableImage(
 ): Promise<{ source: CanvasImageSource; width: number; height: number; cleanup: () => void }> {
   if (typeof createImageBitmap === "function") {
     try {
-      const bitmap = await createImageBitmap(file);
+      let bitmap: ImageBitmap;
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
       return {
         source: bitmap,
         width: bitmap.width,
@@ -63,15 +68,17 @@ function drawToJpegCanvas(
   // Fill white background so transparent PNGs (e.g., KHQR codes) never turn black in JPEG
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(source, 0, 0, width, height);
   return canvas;
 }
 
 export async function compressImageForUpload(
   file: File,
-  maxWidth = 1800,
-  quality = 0.85,
-  targetMaxBytes = 700 * 1024,
+  maxEdge = 2200,
+  quality = 0.86,
+  targetMaxBytes = 840 * 1024,
 ): Promise<File> {
   if (!isLikelyImageFile(file) || file.size < 180 * 1024) {
     return file;
@@ -79,41 +86,56 @@ export async function compressImageForUpload(
 
   try {
     const { source, width: srcW, height: srcH, cleanup } = await loadDrawableImage(file);
-    // Allow tall supermarket receipts (height > 2x width) to keep up to 2400px vertical resolution
-    const isTallReceipt = srcW > 0 && srcH / srcW > 2.0;
-    const effectiveMaxEdge = isTallReceipt ? Math.max(maxWidth, 2400) : maxWidth;
+    // Allow 16:9 and tall thermal receipts (height > 1.6x width) to keep up to 2800px vertical
+    // resolution so thin Khmer subscripts/diacritics stay crisp; keep compact QRs (maxEdge < 1800) unchanged.
+    const isTallReceipt = maxEdge >= 1800 && srcW > 0 && srcH / srcW > 1.6;
+    const effectiveMaxEdge = isTallReceipt ? Math.max(maxEdge, 2800) : maxEdge;
     const longest = Math.max(srcW, srcH);
     const scale = longest > effectiveMaxEdge ? effectiveMaxEdge / longest : 1;
     const width = Math.max(1, Math.round(srcW * scale));
     const height = Math.max(1, Math.round(srcH * scale));
 
-    const canvas = drawToJpegCanvas(source, width, height);
-    if (!canvas) {
+    let canvas: HTMLCanvasElement | null = null;
+    if (scale < 0.5) {
+      // 2-step downscale prevents bilinear aliasing on 12MP–48MP phone photos
+      const midW = Math.min(srcW, width * 2);
+      const midH = Math.min(srcH, height * 2);
+      const midCanvas = drawToJpegCanvas(source, midW, midH);
       cleanup();
+      if (midCanvas) {
+        canvas = drawToJpegCanvas(midCanvas, width, height);
+        midCanvas.width = 0;
+        midCanvas.height = 0;
+      }
+    } else {
+      canvas = drawToJpegCanvas(source, width, height);
+      cleanup();
+    }
+
+    if (!canvas) {
       return file;
     }
-    cleanup();
 
     const encode = (c: HTMLCanvasElement, q: number) =>
       new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", q));
 
     let blob = await encode(canvas, quality);
-    if (blob && blob.size > targetMaxBytes) {
-      const smaller = await encode(canvas, 0.72);
+    if (blob && blob.size > targetMaxBytes && quality > 0.8) {
+      const smaller = await encode(canvas, 0.8);
       if (smaller) blob = smaller;
     }
 
-    // Dimension-downscale fallback if still above targetMaxBytes (e.g., dense 4K photo)
+    // Gentle dimension-downscale fallback at 0.80 quality (avoids 0.72 DCT ringing on Khmer glyphs)
     if (blob && blob.size > targetMaxBytes) {
       const downscaleFactor = Math.max(
-        0.5,
-        Math.min(0.75, Math.sqrt(targetMaxBytes / blob.size) * 0.92),
+        0.65,
+        Math.min(0.82, Math.sqrt(targetMaxBytes / blob.size) * 0.94),
       );
       const smallW = Math.max(1, Math.round(width * downscaleFactor));
       const smallH = Math.max(1, Math.round(height * downscaleFactor));
       const smallCanvas = drawToJpegCanvas(canvas, smallW, smallH);
       if (smallCanvas) {
-        const downscaled = await encode(smallCanvas, 0.72);
+        const downscaled = await encode(smallCanvas, 0.8);
         smallCanvas.width = 0;
         smallCanvas.height = 0;
         if (downscaled && downscaled.size < blob.size) {

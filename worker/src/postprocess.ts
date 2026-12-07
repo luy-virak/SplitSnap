@@ -209,6 +209,32 @@ export function validateOcrReceipt(res: OCRReceiptResult): ValidationReport {
     );
   }
 
+  const KHMER_RE = /[\u1780-\u17FF]/;
+  const THAI_OR_LAO_RE = /[\u0E00-\u0E7F\u0E80-\u0EFF]/;
+  const allTexts = [
+    res.merchant_name ?? "",
+    ...res.items.map((it) => it.name),
+    ...(res.raw_lines ?? []),
+  ];
+  const hasKhmer = allTexts.some((t) => KHMER_RE.test(t));
+  let hasScriptAnomaly = false;
+  if (hasKhmer) {
+    if (res.merchant_name && THAI_OR_LAO_RE.test(res.merchant_name)) {
+      hasScriptAnomaly = true;
+      issues.push(
+        `Unexpected Thai/Lao script characters detected in Khmer merchant_name '${res.merchant_name}'`,
+      );
+    }
+    for (let i = 0; i < res.items.length; i++) {
+      if (THAI_OR_LAO_RE.test(res.items[i].name)) {
+        hasScriptAnomaly = true;
+        issues.push(
+          `Item #${i + 1} '${res.items[i].name}' contains unexpected Thai/Lao characters in a Khmer receipt`,
+        );
+      }
+    }
+  }
+
   const criticalLow = (res.low_confidence_fields ?? []).filter((f) =>
     CRITICAL_FIELDS.has(f) || f.startsWith("items["),
   );
@@ -217,7 +243,10 @@ export function validateOcrReceipt(res: OCRReceiptResult): ValidationReport {
     mathMismatch !== 0 || issues.some((msg) => msg.startsWith("Item #"));
   const needsRetry =
     res.items.length > 0 &&
-    (hasArithmeticFailure || criticalLow.length > 0 || res.confidence_score < 0.75);
+    (hasArithmeticFailure ||
+      hasScriptAnomaly ||
+      criticalLow.length > 0 ||
+      res.confidence_score < 0.75);
 
   return {
     is_valid: issues.length === 0 && criticalLow.length === 0,

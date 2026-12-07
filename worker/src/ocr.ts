@@ -6,7 +6,11 @@ const RECEIPT_OCR_SYSTEM_PROMPT = `You are a precision receipt OCR engine specia
 
 STEP 1 — TRANSCRIBE FIRST (raw_lines):
 - Transcribe every visible receipt line verbatim into raw_lines in reading order BEFORE parsing structured fields.
-- Preserve exact Khmer script (including stacked Coeng subscripts and vowels) and English characters faithfully. NEVER translate Khmer dish names into English, and NEVER invent or guess blurred digits.
+- Preserve exact Khmer script (including stacked Coeng subscripts ្ and dependent vowels) and English characters faithfully. NEVER translate Khmer dish names into English, and NEVER invent or guess blurred digits.
+- NEVER substitute Thai, Lao, or Chinese characters for blurry Khmer glyphs.
+- Carefully disambiguate visually similar thermal-font Khmer consonants: ភ vs ត, ថ vs ច, ដ vs ថ, ប vs ម, ក vs គ, and stacked Coeng subscripts (្).
+- Common Cambodian POS/restaurant vocabulary for accurate spelling verification (only when matching the printed glyphs): ភោជនីយដ្ឋាន, វិក្កយបត្រ, ថែម, បាយ, ភ្លៅ, ទ្រូង, ឆា, អាំង, ស្ងោរ, សាច់ជ្រូក, សាច់មាន់, មាន់ស្រែ, សាច់គោ, ទឹកបរិសុទ្ធ, ទឹកកក, សុទ្ធ, ពងទា, គ្រឿងសមុទ្រ, ក្តាម, ត្រី, ម្រេចខ្ចី.
+- Bilingual cross-check: when an item prints both Khmer and English side-by-side (e.g., "ត្រីអាំង / Grilled Fish", "ទឹកបរិសុទ្ធ / Water"), verify semantic consistency between the Khmer script and its adjacent English label without inventing unrelated words.
 
 STEP 2 — PARSE STRICT INTEGER MINOR UNITS:
 1. Khmer numerals (០=0, ១=1, ២=2, ៣=3, ៤=4, ៥=5, ៦=6, ៧=7, ៨=8, ៩=9) -> integer minor units.
@@ -151,7 +155,7 @@ async function callGemini(
 ): Promise<OCRReceiptResult> {
   const apiKey = env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new OCRProviderError("GEMINI_API_KEY is not configured");
-  const model = modelOverride || env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const model = modelOverride || env.GEMINI_MODEL || "gemini-3.5-flash";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model,
   )}:generateContent`;
@@ -294,7 +298,7 @@ async function callZai(
           role: "user",
           content: [
             { type: "text", text: zaiPrompt },
-            { type: "image_url", image_url: { url: dataUrl } },
+            { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
           ],
         },
       ],
@@ -320,7 +324,8 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const GEMINI_BACKUP_MODEL = "gemini-3.1-flash-lite";
+const GEMINI_BACKUP_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"] as const;
+const OCR_CACHE_VERSION = "v2";
 const OCR_TOTAL_BUDGET_MS = 24_000;
 const OCR_MIN_ATTEMPT_MS = 2_000;
 
@@ -336,16 +341,17 @@ async function runWithProviderFailover(
   mimeType: string,
   prompt: string,
   budgetMs = OCR_TOTAL_BUDGET_MS,
-): Promise<OCRReceiptResult> {
+): Promise<{ result: OCRReceiptResult; provider: string; model: string }> {
   const errors: string[] = [];
   const deadlineMs = Date.now() + budgetMs;
 
   if (env.GEMINI_API_KEY?.trim()) {
-    const primaryModel = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const primaryModel = env.GEMINI_MODEL || "gemini-3.5-flash";
     const t1 = remainingTimeout(deadlineMs, 14_000);
     if (t1) {
       try {
-        return await callGemini(env, bytes, mimeType, prompt, t1, primaryModel);
+        const result = await callGemini(env, bytes, mimeType, prompt, t1, primaryModel);
+        return { result, provider: "gemini", model: primaryModel };
       } catch (err) {
         const msg = String(err);
         errors.push(`Gemini(${primaryModel}): ${msg}`);
@@ -356,7 +362,8 @@ async function runWithProviderFailover(
             const tRetry = remainingTimeout(deadlineMs, 9_000);
             if (tRetry) {
               try {
-                return await callGemini(env, bytes, mimeType, prompt, tRetry, primaryModel);
+                const result = await callGemini(env, bytes, mimeType, prompt, tRetry, primaryModel);
+                return { result, provider: "gemini", model: primaryModel };
               } catch (retryErr) {
                 errors.push(`Gemini(${primaryModel} retry): ${String(retryErr)}`);
               }
@@ -364,31 +371,38 @@ async function runWithProviderFailover(
           }
         }
         // Try alternate Gemini model pool (still with strict responseSchema)
-        const tBackup = remainingTimeout(deadlineMs, 9_000);
-        if (primaryModel !== GEMINI_BACKUP_MODEL && tBackup) {
+        for (const backupModel of GEMINI_BACKUP_MODELS) {
+          if (backupModel === primaryModel) continue;
+          const tBackup = remainingTimeout(deadlineMs, 8_000);
+          if (!tBackup) break;
           try {
-            return await callGemini(env, bytes, mimeType, prompt, tBackup, GEMINI_BACKUP_MODEL);
+            const result = await callGemini(env, bytes, mimeType, prompt, tBackup, backupModel);
+            return { result, provider: "gemini", model: backupModel };
           } catch (backupErr) {
-            errors.push(`Gemini(${GEMINI_BACKUP_MODEL}): ${String(backupErr)}`);
+            errors.push(`Gemini(${backupModel}): ${String(backupErr)}`);
           }
         }
       }
     }
   }
 
-  const tOr = remainingTimeout(deadlineMs, 10_000);
+  const tOr = remainingTimeout(deadlineMs, 9_000);
   if (env.OPENROUTER_API_KEY?.trim() && tOr) {
+    const orModel = env.OPENROUTER_MODEL || "openrouter/free";
     try {
-      return await callOpenRouter(env, bytes, mimeType, prompt, tOr);
+      const result = await callOpenRouter(env, bytes, mimeType, prompt, tOr);
+      return { result, provider: "openrouter", model: orModel };
     } catch (err) {
       errors.push(`OpenRouter: ${String(err)}`);
     }
   }
 
-  const tZai = remainingTimeout(deadlineMs, 10_000);
+  const tZai = remainingTimeout(deadlineMs, 9_000);
   if (env.ZAI_API_KEY?.trim() && tZai) {
+    const zaiModel = env.ZAI_MODEL || "glm-4.6v-flash";
     try {
-      return await callZai(env, bytes, mimeType, prompt, tZai);
+      const result = await callZai(env, bytes, mimeType, prompt, tZai);
+      return { result, provider: "zai", model: zaiModel };
     } catch (err) {
       errors.push(`Z.ai: ${String(err)}`);
     }
@@ -425,9 +439,10 @@ export async function extractReceiptWithCache(
   user: UserRow,
 ): Promise<{ result: OCRReceiptResult; fromCache: boolean }> {
   const hash = await sha256Hex(bytes);
+  const cacheKey = `${OCR_CACHE_VERSION}:${hash}`;
 
   const cached = await env.DB.prepare("SELECT result_json FROM ocr_cache WHERE sha256 = ?")
-    .bind(hash)
+    .bind(cacheKey)
     .first<{ result_json: string }>();
 
   if (cached?.result_json) {
@@ -459,16 +474,21 @@ export async function extractReceiptWithCache(
   }
 
   let best: OCRReceiptResult;
+  let servedProvider = "unknown";
+  let servedModel = "unknown";
   try {
     // Pass 1: High-resolution transcribe-before-parse extraction + Khmer canonical normalization
     const t0 = Date.now();
-    best = await runWithProviderFailover(
+    const pass1 = await runWithProviderFailover(
       env,
       bytes,
       mimeType,
       RECEIPT_OCR_SYSTEM_PROMPT,
       OCR_TOTAL_BUDGET_MS,
     );
+    best = pass1.result;
+    servedProvider = pass1.provider;
+    servedModel = pass1.model;
     const pass1Ms = Date.now() - t0;
     let bestReport = validateOcrReceipt(best);
 
@@ -478,19 +498,26 @@ export async function extractReceiptWithCache(
       const correctionPrompt = buildCorrectionPrompt(best, bestReport);
       try {
         let retry: OCRReceiptResult;
+        let retryProvider = "gemini";
+        let retryModel = env.GEMINI_MODEL || "gemini-3.5-flash";
         if (env.GEMINI_ESCALATION_MODEL?.trim()) {
+          retryModel = env.GEMINI_ESCALATION_MODEL.trim();
           retry = await callGemini(
             env,
             bytes,
             mimeType,
             correctionPrompt,
             pass2Budget,
-            env.GEMINI_ESCALATION_MODEL.trim(),
+            retryModel,
           );
         } else if (env.OPENROUTER_API_KEY?.trim()) {
           try {
+            retryProvider = "openrouter";
+            retryModel = env.OPENROUTER_MODEL || "openrouter/free";
             retry = await callOpenRouter(env, bytes, mimeType, correctionPrompt, pass2Budget);
           } catch {
+            retryProvider = "gemini";
+            retryModel = env.GEMINI_MODEL || "gemini-3.5-flash";
             retry = await callGemini(env, bytes, mimeType, correctionPrompt, pass2Budget);
           }
         } else {
@@ -501,11 +528,14 @@ export async function extractReceiptWithCache(
         if (isBetterCandidate(retry, retryReport, best, bestReport)) {
           best = retry;
           bestReport = retryReport;
+          servedProvider = retryProvider;
+          servedModel = retryModel;
         }
       } catch {
         // Retain Pass 1 result if retry fails or times out
       }
     }
+    console.log(`[OCR] served by ${servedProvider}/${servedModel}`);
   } catch (err) {
     // Roll back reserved daily scan quota on live OCR failure
     try {
@@ -526,7 +556,7 @@ export async function extractReceiptWithCache(
   await env.DB.prepare(
     "INSERT OR REPLACE INTO ocr_cache (sha256, result_json, created_at) VALUES (?, ?, ?)",
   )
-    .bind(hash, JSON.stringify(best), new Date().toISOString())
+    .bind(cacheKey, JSON.stringify(best), new Date().toISOString())
     .run();
 
   return { result: best, fromCache: false };
@@ -558,7 +588,7 @@ export async function probeAiAvailability(env: Env): Promise<"ready" | "high_loa
   const geminiKey = env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
     configuredAny = true;
-    const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const model = env.GEMINI_MODEL || "gemini-3.5-flash";
     const ok = await probeProvider(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { "Content-Type": "application/json", "x-goog-api-key": geminiKey },

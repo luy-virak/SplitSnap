@@ -201,6 +201,29 @@ describe("Cloudflare Worker Khmer Unicode Normalizer & Deterministic Validator",
     expect(repaired.items[4]).toMatchObject({ quantity: 4, unit_price_minor: 1000, total_price_minor: 4000 });
     expect(repaired.items[5]).toMatchObject({ quantity: 3, unit_price_minor: 6000, total_price_minor: 18000 });
   });
+
+  it("flags unexpected Thai/Lao characters in a Khmer receipt for Pass 2 verification", () => {
+    const report = validateOcrReceipt({
+      raw_lines: ["ភោជនីយដ្ឋាន GS", "បាយឆា 18000"],
+      merchant_name: "ភោជនីយដ្ឋាន GS",
+      receipt_date: "2026-12-07",
+      currency_code: "KHR",
+      items: [
+        { name: "បាយឆា ข้าวผัด", quantity: 1, unit_price_minor: 18000, total_price_minor: 18000 },
+      ],
+      subtotal_minor: 18000,
+      tax_minor: 0,
+      service_charge_minor: 0,
+      discount_minor: 0,
+      grand_total_minor: 18000,
+      confidence_score: 0.96,
+      low_confidence_fields: [],
+    });
+
+    expect(report.is_valid).toBe(false);
+    expect(report.needs_retry).toBe(true);
+    expect(report.issues.some((i) => i.includes("Thai/Lao"))).toBe(true);
+  });
 });
 
 describe("Cloudflare Worker Production-Hardening Guards", () => {
